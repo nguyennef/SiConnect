@@ -7,20 +7,33 @@ import android.util.Log
 import android.view.Surface
 import com.siconnect.shared.SiConnectConfig
 import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Zero-buffer hardware H.264 decoder rendering directly to a SurfaceView's Surface.
- * Output frames are released immediately with render=true to eliminate buffering latency.
+ *
+ * Uses a dedicated input-feeder thread so ReceiverServer's TCP read loop never blocks
+ * on MediaCodec.dequeueInputBuffer() — keeping incoming audio frames completely isolated
+ * from heavy movie video frame bursts.
  */
 class VideoDecoder(
     private val onVideoSizeChanged: (width: Int, height: Int) -> Unit,
     private val onRequestKeyFrame: () -> Unit = {}
 ) {
+    private data class QueuedUnit(
+        val data: ByteArray,
+        val timestampUs: Long,
+        val isConfig: Boolean
+    )
+
     private val lock = Any()
     private val running = AtomicBoolean(false)
+    private val inputQueue = ArrayBlockingQueue<QueuedUnit>(MAX_INPUT_QUEUE)
 
     private var mediaCodec: MediaCodec? = null
+    private var inputThread: Thread? = null
     private var outputThread: Thread? = null
 
     @Volatile
@@ -38,7 +51,6 @@ class VideoDecoder(
                 startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
                 shouldRequestKeyFrame = true
             } else if (changed && mediaCodec != null) {
-                // Surface was recreated while codec was active -> restart decoder on the new Surface
                 startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
                 shouldRequestKeyFrame = true
             } else if (mediaCodec == null) {
@@ -57,9 +69,6 @@ class VideoDecoder(
         }
     }
 
-    /**
-     * Updates target video dimensions (e.g., on handshake or Portrait/Landscape phone rotation).
-     */
     fun configureFormat(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         var restarted = false
@@ -80,39 +89,51 @@ class VideoDecoder(
     }
 
     /**
-     * Feeds H.264 SPS/PPS codec configuration data (PacketType.VIDEO_CONFIG).
+     * Non-blocking submit of H.264 SPS/PPS config data from the TCP IO thread.
      */
     fun submitVideoConfig(csdBytes: ByteArray, timestampUs: Long) {
         if (csdBytes.isEmpty()) return
         synchronized(lock) {
             pendingConfigData = csdBytes.copyOf()
-            val surface = activeSurface ?: return
+            if (activeSurface == null) return
             if (mediaCodec == null) {
                 startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
-            } else {
-                queueInputBufferLocked(csdBytes, timestampUs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+                return
             }
         }
+        enqueueUnit(QueuedUnit(csdBytes, timestampUs, isConfig = true))
     }
 
     /**
-     * Feeds an encoded H.264 video frame directly into MediaCodec input buffer.
+     * Non-blocking submit of an encoded H.264 frame from the TCP IO thread.
      */
     fun submitVideoFrame(frameBytes: ByteArray, timestampUs: Long) {
         if (frameBytes.isEmpty()) return
-        synchronized(lock) {
-            if (mediaCodec == null) {
-                if (activeSurface == null) return
-                startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
+        if (mediaCodec == null) {
+            synchronized(lock) {
+                if (mediaCodec == null) {
+                    if (activeSurface == null) return
+                    startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
+                }
             }
-            queueInputBufferLocked(frameBytes, timestampUs, 0)
+        }
+        enqueueUnit(QueuedUnit(frameBytes, timestampUs, isConfig = false))
+    }
+
+    private fun enqueueUnit(unit: QueuedUnit) {
+        if (!running.get()) return
+        if (!inputQueue.offer(unit)) {
+            if (unit.isConfig) {
+                inputQueue.clear()
+                inputQueue.offer(unit)
+            } else {
+                // Drop oldest non-config frame if hardware decoder lags behind a heavy movie burst
+                inputQueue.poll()
+                inputQueue.offer(unit)
+            }
         }
     }
 
-    /**
-     * Stops the current MediaCodec session without detaching the SurfaceView's Surface,
-     * so subsequent reconnections render immediately without waiting for surfaceCreated().
-     */
     fun resetSession() {
         synchronized(lock) {
             pendingConfigData = null
@@ -146,16 +167,20 @@ class VideoDecoder(
             }
             codec.start()
             mediaCodec = codec
+            inputQueue.clear()
             running.set(true)
 
-            val drainThread = Thread({ drainOutputLoop(codec) }, "SiConnect-VideoDecoderOut").apply {
+            if (initialCsd != null && initialCsd.isNotEmpty()) {
+                inputQueue.offer(QueuedUnit(initialCsd.copyOf(), 0L, isConfig = true))
+            }
+
+            inputThread = Thread({ feedInputLoop(codec) }, "SiConnect-VideoDecoderIn").apply {
                 priority = Thread.MAX_PRIORITY
                 start()
             }
-            outputThread = drainThread
-
-            if (initialCsd != null) {
-                queueInputBufferLocked(initialCsd, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+            outputThread = Thread({ drainOutputLoop(codec) }, "SiConnect-VideoDecoderOut").apply {
+                priority = Thread.MAX_PRIORITY
+                start()
             }
             Log.i(TAG, "Hardware H.264 decoder started (${width}x${height})")
         } catch (e: Exception) {
@@ -171,7 +196,7 @@ class VideoDecoder(
         enableLowLatency: Boolean
     ): MediaFormat {
         return MediaFormat.createVideoFormat(SiConnectConfig.VIDEO_MIME_TYPE, width, height).apply {
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height, 512 * 1024))
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (enableLowLatency) {
                 setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
@@ -185,35 +210,44 @@ class VideoDecoder(
         }
     }
 
-    private fun queueInputBufferLocked(data: ByteArray, timestampUs: Long, flags: Int) {
-        val codec = mediaCodec ?: return
-        try {
-            val inputIndex = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
-            if (inputIndex >= 0) {
-                val inputBuffer = codec.getInputBuffer(inputIndex) ?: return
-                inputBuffer.clear()
-                if (data.size <= inputBuffer.capacity()) {
-                    inputBuffer.put(data)
-                    codec.queueInputBuffer(inputIndex, 0, data.size, timestampUs, flags)
-                } else {
-                    Log.w(TAG, "Dropping oversized H.264 frame: ${data.size} > ${inputBuffer.capacity()}")
-                    codec.queueInputBuffer(inputIndex, 0, 0, timestampUs, 0)
+    private fun feedInputLoop(codec: MediaCodec) {
+        while (running.get() && mediaCodec === codec) {
+            try {
+                val unit = inputQueue.poll(25, TimeUnit.MILLISECONDS) ?: continue
+                val inputIndex = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+                if (inputIndex >= 0) {
+                    val inputBuffer = codec.getInputBuffer(inputIndex) ?: continue
+                    inputBuffer.clear()
+                    if (unit.data.size <= inputBuffer.capacity()) {
+                        inputBuffer.put(unit.data)
+                        val flags = if (unit.isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+                        codec.queueInputBuffer(inputIndex, 0, unit.data.size, unit.timestampUs, flags)
+                    } else {
+                        Log.w(TAG, "Dropping oversized H.264 frame: ${unit.data.size} > ${inputBuffer.capacity()}")
+                        codec.queueInputBuffer(inputIndex, 0, 0, unit.timestampUs, 0)
+                    }
                 }
+            } catch (_: InterruptedException) {
+                break
+            } catch (e: IllegalStateException) {
+                if (running.get() && mediaCodec === codec) {
+                    Log.w(TAG, "Decoder input loop stopped: ${e.message}")
+                }
+                break
+            } catch (e: Exception) {
+                Log.w(TAG, "Unexpected decoder input error: ${e.message}")
+                break
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Decoder input error, resetting codec: ${e.message}")
-            stopCodecLocked()
         }
     }
 
     private fun drainOutputLoop(codec: MediaCodec) {
         val bufferInfo = MediaCodec.BufferInfo()
-        while (running.get()) {
+        while (running.get() && mediaCodec === codec) {
             try {
                 val outputIndex = codec.dequeueOutputBuffer(bufferInfo, OUTPUT_TIMEOUT_US)
                 when {
                     outputIndex >= 0 -> {
-                        // Zero-buffer immediate render to SurfaceView
                         codec.releaseOutputBuffer(outputIndex, true)
                     }
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -226,7 +260,7 @@ class VideoDecoder(
                     }
                 }
             } catch (e: IllegalStateException) {
-                if (running.get()) {
+                if (running.get() && mediaCodec === codec) {
                     Log.w(TAG, "Decoder output loop stopped: ${e.message}")
                 }
                 break
@@ -259,10 +293,15 @@ class VideoDecoder(
 
     private fun stopCodecLocked() {
         running.set(false)
-        val thread = outputThread
+        inputQueue.clear()
+        val inThread = inputThread
+        val outThread = outputThread
+        inputThread = null
         outputThread = null
         val codec = mediaCodec
         mediaCodec = null
+
+        inThread?.interrupt()
         if (codec != null) {
             try {
                 codec.stop()
@@ -273,9 +312,15 @@ class VideoDecoder(
             } catch (_: Exception) {
             }
         }
-        if (thread != null && thread !== Thread.currentThread()) {
+        if (inThread != null && inThread !== Thread.currentThread()) {
             try {
-                thread.join(250)
+                inThread.join(250)
+            } catch (_: InterruptedException) {
+            }
+        }
+        if (outThread != null && outThread !== Thread.currentThread()) {
+            try {
+                outThread.join(250)
             } catch (_: InterruptedException) {
             }
         }
@@ -283,7 +328,8 @@ class VideoDecoder(
 
     companion object {
         private const val TAG = "VideoDecoder"
-        private const val INPUT_TIMEOUT_US = 8_000L
+        private const val MAX_INPUT_QUEUE = 8
+        private const val INPUT_TIMEOUT_US = 10_000L
         private const val OUTPUT_TIMEOUT_US = 10_000L
     }
 }

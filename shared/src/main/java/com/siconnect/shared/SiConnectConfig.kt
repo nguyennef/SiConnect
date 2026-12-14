@@ -18,15 +18,15 @@ object SiConnectConfig {
 
     /** Zero-latency H.264 video settings. */
     const val VIDEO_MIME_TYPE = "video/avc"
-    const val LAN_BITRATE_BPS = 8_000_000
+    const val LAN_BITRATE_BPS = 6_000_000
     const val LAN_FPS = 60
-    const val LAN_MAX_DIMENSION = 1920
+    const val LAN_MAX_DIMENSION = 1600
 
     const val INTERNET_BITRATE_BPS = 3_500_000
     const val INTERNET_FPS = 30
     const val INTERNET_MAX_DIMENSION = 1280
 
-    const val VIDEO_I_FRAME_INTERVAL_SEC = 1
+    const val VIDEO_I_FRAME_INTERVAL_SEC = 2
 
     /** Low-latency PCM 16-bit audio settings. */
     const val AUDIO_SAMPLE_RATE_LAN = 48_000
@@ -37,7 +37,7 @@ object SiConnectConfig {
     /** Socket and heartbeat settings. */
     const val SOCKET_CONNECT_TIMEOUT_MS = 5_000
     const val SOCKET_READ_TIMEOUT_MS = 6_000
-    const val SOCKET_BUFFER_BYTES = 256 * 1024
+    const val SOCKET_BUFFER_BYTES = 512 * 1024
     const val HEARTBEAT_INTERVAL_MS = 1_500L
     const val HEARTBEAT_TIMEOUT_MS = 5_000L
     const val MAX_RECONNECT_ATTEMPTS = 5

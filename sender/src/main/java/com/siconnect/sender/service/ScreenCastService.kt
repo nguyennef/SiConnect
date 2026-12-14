@@ -48,7 +48,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * ForegroundService owning the MediaProjection session, zero-latency video/audio pipelines,
@@ -69,6 +72,22 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
 
     private var sessionJob: Job? = null
     private var heartbeatJob: Job? = null
+
+    // Decoupled priority network sender: Audio & Control ALWAYS preempt Video so heavy
+    // movie frames never stall AudioRecord or cause TCP head-of-line audio crackling.
+    private data class OutboundPacket(
+        val type: Byte,
+        val timestampUs: Long,
+        val payload: ByteArray,
+        val isKeyFrame: Boolean = false
+    )
+
+    private val prioritySendQueue = ArrayBlockingQueue<OutboundPacket>(24)
+    private val videoSendQueue = ArrayBlockingQueue<OutboundPacket>(6)
+    private val sendSignalLock = ReentrantLock()
+    private val sendSignalCond = sendSignalLock.newCondition()
+    private val senderThreadRunning = AtomicBoolean(false)
+    private var senderThread: Thread? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -149,6 +168,7 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
                 return@launch
             }
 
+            startNetworkSenderThread()
             encoder?.start()
 
             if (castConfig.audioEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -157,7 +177,7 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
                     sampleRate = castConfig.audioSampleRate,
                     channelCount = castConfig.audioChannels
                 ) { pcmBytes, timestampUs ->
-                    sendPacketSafe(PacketType.AUDIO_FRAME, timestampUs, pcmBytes)
+                    enqueuePriorityPacket(PacketType.AUDIO_FRAME, timestampUs, pcmBytes)
                 }
                 audioCapturer = capturer
                 capturer.start()
@@ -242,13 +262,94 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
         }
     }
 
+    private fun startNetworkSenderThread() {
+        stopNetworkSenderThread()
+        senderThreadRunning.set(true)
+        senderThread = Thread({
+            while (senderThreadRunning.get() && !stopping.get()) {
+                val next = prioritySendQueue.poll() ?: videoSendQueue.poll()
+                if (next == null) {
+                    sendSignalLock.withLock {
+                        if (prioritySendQueue.isEmpty() && videoSendQueue.isEmpty() &&
+                            senderThreadRunning.get() && !stopping.get()
+                        ) {
+                            try {
+                                sendSignalCond.awaitNanos(20_000_000L)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                    }
+                    continue
+                }
+                sendPacketSafe(next.type, next.timestampUs, next.payload)
+            }
+        }, "SiConnect-NetSender").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
+    private fun stopNetworkSenderThread() {
+        senderThreadRunning.set(false)
+        prioritySendQueue.clear()
+        videoSendQueue.clear()
+        val t = senderThread
+        senderThread = null
+        sendSignalLock.withLock { sendSignalCond.signalAll() }
+        t?.interrupt()
+        if (t != null && t !== Thread.currentThread()) {
+            try {
+                t.join(250)
+            } catch (_: InterruptedException) {
+            }
+        }
+    }
+
+    private fun signalSenderThread() {
+        if (sendSignalLock.tryLock()) {
+            try {
+                sendSignalCond.signal()
+            } finally {
+                sendSignalLock.unlock()
+            }
+        }
+    }
+
+    private fun enqueuePriorityPacket(type: Byte, timestampUs: Long, payload: ByteArray) {
+        if (stopping.get() || transport?.isConnected() != true) return
+        val pkt = OutboundPacket(type, timestampUs, payload)
+        if (!prioritySendQueue.offer(pkt)) {
+            prioritySendQueue.poll()
+            prioritySendQueue.offer(pkt)
+        }
+        signalSenderThread()
+    }
+
+    private fun enqueueVideoFrame(frameBytes: ByteArray, timestampUs: Long, isKeyFrame: Boolean) {
+        if (stopping.get() || transport?.isConnected() != true) return
+        val pkt = OutboundPacket(PacketType.VIDEO_FRAME, timestampUs, frameBytes, isKeyFrame)
+        if (!videoSendQueue.offer(pkt)) {
+            if (isKeyFrame) {
+                // Keep keyframes: flush stale buffered frames so decoder catches up cleanly
+                videoSendQueue.clear()
+                videoSendQueue.offer(pkt)
+            } else {
+                // Under temporary Wi-Fi congestion, drop oldest P-frame rather than stalling audio/encoder
+                videoSendQueue.poll()
+                videoSendQueue.offer(pkt)
+            }
+        }
+        signalSenderThread()
+    }
+
     private fun startHeartbeatLoop() {
         heartbeatJob?.cancel()
         heartbeatJob = serviceScope.launch {
             while (isActive && !stopping.get()) {
                 delay(SiConnectConfig.HEARTBEAT_INTERVAL_MS)
                 if (transport?.isConnected() == true) {
-                    sendPacketSafe(PacketType.HEARTBEAT, NetworkUtils.nowMicros(), ByteArray(0))
+                    enqueuePriorityPacket(PacketType.HEARTBEAT, NetworkUtils.nowMicros(), ByteArray(0))
                 }
             }
         }
@@ -320,15 +421,15 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
             height = height,
             rotation = rotation
         )
-        sendPacketSafe(PacketType.CONTROL, NetworkUtils.nowMicros(), msg.toBytes())
+        enqueuePriorityPacket(PacketType.CONTROL, NetworkUtils.nowMicros(), msg.toBytes())
     }
 
     override fun onVideoConfigEncoded(csdBytes: ByteArray, timestampUs: Long) {
-        sendPacketSafe(PacketType.VIDEO_CONFIG, timestampUs, csdBytes)
+        enqueuePriorityPacket(PacketType.VIDEO_CONFIG, timestampUs, csdBytes)
     }
 
-    override fun onVideoFrameEncoded(frameBytes: ByteArray, timestampUs: Long) {
-        sendPacketSafe(PacketType.VIDEO_FRAME, timestampUs, frameBytes)
+    override fun onVideoFrameEncoded(frameBytes: ByteArray, timestampUs: Long, isKeyFrame: Boolean) {
+        enqueueVideoFrame(frameBytes, timestampUs, isKeyFrame)
     }
 
     override fun onEncoderError(message: String) {
@@ -375,6 +476,8 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
 
         videoEncoder?.stop()
         videoEncoder = null
+
+        stopNetworkSenderThread()
 
         transport?.close()
         transport = null

@@ -35,7 +35,7 @@ class ScreenVideoEncoder(
     interface Listener {
         fun onVideoFormatUpdated(width: Int, height: Int, rotation: Int)
         fun onVideoConfigEncoded(csdBytes: ByteArray, timestampUs: Long)
-        fun onVideoFrameEncoded(frameBytes: ByteArray, timestampUs: Long)
+        fun onVideoFrameEncoded(frameBytes: ByteArray, timestampUs: Long, isKeyFrame: Boolean)
         fun onEncoderError(message: String)
     }
 
@@ -233,7 +233,8 @@ class ScreenVideoEncoder(
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SiConnectConfig.VIDEO_I_FRAME_INTERVAL_SEC)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (strictLowLatency) {
-                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                // VBR avoids harsh bitrate/quantization spikes on high-motion browser movies
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LATENCY, 0)
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -260,7 +261,8 @@ class ScreenVideoEncoder(
                             lastConfigBytes = bytes
                             listener.onVideoConfigEncoded(bytes, timestampUs)
                         } else {
-                            listener.onVideoFrameEncoded(bytes, timestampUs)
+                            val isKeyFrame = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            listener.onVideoFrameEncoded(bytes, timestampUs, isKeyFrame)
                         }
                     }
                     codec.releaseOutputBuffer(outIndex, false)

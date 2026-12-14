@@ -47,9 +47,10 @@ class InternalAudioCapturer(
             return
         }
 
-        // 20ms chunk size balances ultra-low latency with smooth Wi-Fi TCP pacing
+        // 20ms chunk size with generous AudioRecord buffer so heavy browser video decoding
+        // on the phone never causes capture underruns/crackles
         val chunkBytes = (sampleRate / 50) * channelCount * 2
-        val recordBufferBytes = maxOf(minBuf * 2, chunkBytes * 4)
+        val recordBufferBytes = maxOf(minBuf * 4, chunkBytes * 8)
 
         try {
             val captureConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)

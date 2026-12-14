@@ -42,8 +42,8 @@ class AudioPlayer {
 
             // Frame size in bytes (16-bit PCM = 2 bytes per sample per channel)
             val frameSize = safeChannels * 2
-            val target60msBytes = (sampleRate * frameSize * 60) / 1000
-            val rawBufferSize = maxOf(minBuffer * 3, target60msBytes)
+            val target120msBytes = (sampleRate * frameSize * 120) / 1000
+            val rawBufferSize = maxOf(minBuffer * 4, target120msBytes)
             val alignedBufferSize = ((rawBufferSize + frameSize - 1) / frameSize) * frameSize
 
             try {
@@ -102,11 +102,31 @@ class AudioPlayer {
 
     private fun playbackLoop(track: AudioTrack, frameSize: Int) {
         var started = false
+        var dryPolls = 0
         val prebuffer = ArrayList<ByteArray>(PREBUFFER_CHUNKS)
 
         try {
             while (running.get()) {
-                val chunk = pcmQueue.poll(40, TimeUnit.MILLISECONDS) ?: continue
+                val chunk = pcmQueue.poll(40, TimeUnit.MILLISECONDS)
+                if (chunk == null) {
+                    if (started) {
+                        dryPolls++
+                        // After a network stall (> 120ms empty), gently pause and re-prebuffer 2 chunks
+                        // instead of clicking through single starved frames
+                        if (dryPolls >= 3) {
+                            dryPolls = 0
+                            started = false
+                            prebuffer.clear()
+                            try {
+                                track.pause()
+                                track.flush()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    continue
+                }
+                dryPolls = 0
                 val alignedLen = (chunk.size / frameSize) * frameSize
                 if (alignedLen <= 0) continue
 
@@ -174,8 +194,8 @@ class AudioPlayer {
 
     companion object {
         private const val TAG = "AudioPlayer"
-        private const val PREBUFFER_CHUNKS = 2
-        private const val DROP_THRESHOLD_CHUNKS = 10
-        private const val MAX_QUEUED_CHUNKS = 12
+        private const val PREBUFFER_CHUNKS = 3
+        private const val DROP_THRESHOLD_CHUNKS = 14
+        private const val MAX_QUEUED_CHUNKS = 16
     }
 }

@@ -955,7 +955,10 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Nhập mã ghép đôi trên TV ($tvHost)")
-            .setMessage("Nhập đúng $pinLength ký tự (chữ A-F và số 0-9) đang hiển thị trên màn hình TV Box:")
+            .setMessage(
+                "Nhập đúng $pinLength ký tự (0-9, A-F) đang hiện trên màn hình TV.\n\n" +
+                    "Lưu ý: Nếu ROM TV Box (như TV360) không hiện bảng mã PIN trên màn hình, hãy bấm Hủy và chuyển sang chế độ Bluetooth (Chuột) — hoạt động ổn định 100% không cần mã PIN trên TV."
+            )
             .setView(input)
             .setPositiveButton("Xác nhận") { _, _ ->
                 atvRemoteClient.finishPairing(input.text?.toString().orEmpty())
