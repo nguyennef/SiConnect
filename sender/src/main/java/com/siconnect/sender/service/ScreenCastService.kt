@@ -269,6 +269,7 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
             while (senderThreadRunning.get() && !stopping.get()) {
                 val next = prioritySendQueue.poll() ?: videoSendQueue.poll()
                 if (next == null) {
+                    var interrupted = false
                     sendSignalLock.withLock {
                         if (prioritySendQueue.isEmpty() && videoSendQueue.isEmpty() &&
                             senderThreadRunning.get() && !stopping.get()
@@ -276,10 +277,11 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
                             try {
                                 sendSignalCond.awaitNanos(20_000_000L)
                             } catch (_: InterruptedException) {
-                                break
+                                interrupted = true
                             }
                         }
                     }
+                    if (interrupted) break
                     continue
                 }
                 sendPacketSafe(next.type, next.timestampUs, next.payload)
