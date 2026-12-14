@@ -690,6 +690,22 @@ class AndroidTvRemoteClient(
             .array()
     }
 
+    fun launchAppLink(appLinkUrl: String) {
+        if (appLinkUrl.isBlank() || !isConnected()) return
+        scope.launch {
+            if (remoteProtocolVersion == 2) {
+                val msg = MiniProtobuf.Writer().apply {
+                    writeMessageField(90) { // remote_app_link_launch_request
+                        writeStringField(1, appLinkUrl)
+                    }
+                }.toByteArray()
+                sendRawRemoteMessageV2(msg)
+            } else {
+                sendKey(KEYCODE_SEARCH)
+            }
+        }
+    }
+
     fun sendText(text: String) {
         if (text.isEmpty() || !isConnected()) return
         scope.launch {
@@ -851,7 +867,9 @@ class AndroidTvRemoteClient(
         const val KEYCODE_ENTER = 66
         const val KEYCODE_DEL = 67
         const val KEYCODE_MENU = 82
+        const val KEYCODE_SEARCH = 84
         const val KEYCODE_MEDIA_PLAY_PAUSE = 85
         const val KEYCODE_VOLUME_MUTE = 164
+        const val KEYCODE_VOICE_ASSIST = 231
     }
 }

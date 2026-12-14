@@ -311,10 +311,54 @@ class BluetoothHidRemoteController(
     }
 
     /**
-     * Types an ASCII string via USB HID keyboard keystrokes (ideal for URLs, search queries, passwords).
+     * Triggers Android TV Search (AC Search 0x0221), waits briefly for the search box to open,
+     * types the ASCII query, and presses Enter — works on any TV Box over Bluetooth HID!
      */
     @SuppressLint("MissingPermission")
-    fun sendAsciiText(text: String) {
+    fun sendSearchAndSubmit(asciiQuery: String) {
+        val host = connectedHost ?: return
+        val proxy = hidDevice ?: return
+        executor.execute {
+            try {
+                // 1. Open TV Search (Consumer AC Search = 0x0221)
+                val down = byteArrayOf(
+                    (CONSUMER_SEARCH and 0xFF).toByte(),
+                    ((CONSUMER_SEARCH ushr 8) and 0xFF).toByte()
+                )
+                proxy.sendReport(host, REPORT_ID_CONSUMER, down)
+                Thread.sleep(28)
+                proxy.sendReport(host, REPORT_ID_CONSUMER, byteArrayOf(0, 0))
+                if (asciiQuery.isBlank()) return@execute
+
+                // 2. Wait for Android TV search input bar to gain focus
+                Thread.sleep(550)
+
+                // 3. Type query characters
+                for (ch in asciiQuery) {
+                    val mapping = charToHidUsage(ch) ?: continue
+                    val kDown = byteArrayOf(mapping.first.toByte(), 0, mapping.second.toByte(), 0, 0, 0, 0, 0)
+                    proxy.sendReport(host, REPORT_ID_KEYBOARD, kDown)
+                    Thread.sleep(16)
+                    proxy.sendReport(host, REPORT_ID_KEYBOARD, ByteArray(8))
+                    Thread.sleep(16)
+                }
+
+                // 4. Press Enter to launch / search
+                Thread.sleep(120)
+                proxy.sendReport(host, REPORT_ID_KEYBOARD, byteArrayOf(0, 0, KEY_ENTER.toByte(), 0, 0, 0, 0, 0))
+                Thread.sleep(24)
+                proxy.sendReport(host, REPORT_ID_KEYBOARD, ByteArray(8))
+            } catch (e: Exception) {
+                Log.w(TAG, "sendSearchAndSubmit failed: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Types an ASCII string via USB HID keyboard keystrokes and optionally presses Enter.
+     */
+    @SuppressLint("MissingPermission")
+    fun sendAsciiText(text: String, pressEnterAfter: Boolean = false) {
         val host = connectedHost ?: return
         val proxy = hidDevice ?: return
         if (text.isEmpty()) return
@@ -331,6 +375,15 @@ class BluetoothHidRemoteController(
                     Thread.sleep(14)
                 } catch (_: Exception) {
                     break
+                }
+            }
+            if (pressEnterAfter) {
+                try {
+                    Thread.sleep(80)
+                    proxy.sendReport(host, REPORT_ID_KEYBOARD, byteArrayOf(0, 0, KEY_ENTER.toByte(), 0, 0, 0, 0, 0))
+                    Thread.sleep(20)
+                    proxy.sendReport(host, REPORT_ID_KEYBOARD, ByteArray(8))
+                } catch (_: Exception) {
                 }
             }
         }
@@ -399,9 +452,11 @@ class BluetoothHidRemoteController(
         const val CONSUMER_POWER = 0x0030
         const val CONSUMER_MENU = 0x0040
         const val CONSUMER_PLAY_PAUSE = 0x00CD
+        const val CONSUMER_VOICE_COMMAND = 0x00CF
         const val CONSUMER_MUTE = 0x00E2
         const val CONSUMER_VOL_UP = 0x00E9
         const val CONSUMER_VOL_DOWN = 0x00EA
+        const val CONSUMER_SEARCH = 0x0221
         const val CONSUMER_HOME = 0x0223
         const val CONSUMER_BACK = 0x0224
 

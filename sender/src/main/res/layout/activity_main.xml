@@ -700,7 +700,7 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- Top Utility Row: Nguồn | Mute | Gõ chữ -->
+                    <!-- Top Utility Row: Nguồn | Giọng nói | Gõ chữ -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -712,7 +712,7 @@
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="0dp"
                             android:layout_height="36dp"
-                            android:layout_weight="1"
+                            android:layout_weight="0.9"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
                             android:maxLines="1"
@@ -727,22 +727,24 @@
                             app:cornerRadius="18dp" />
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnKeyMute"
-                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:id="@+id/btnVoiceCommand"
                             android:layout_width="0dp"
                             android:layout_height="36dp"
-                            android:layout_marginStart="6dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
+                            android:layout_marginStart="5dp"
+                            android:layout_marginEnd="5dp"
+                            android:layout_weight="1.2"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
                             android:maxLines="1"
                             android:minWidth="0dp"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:text="Mute"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="Giọng nói"
                             android:textAllCaps="false"
+                            android:textColor="@android:color/white"
                             android:textSize="11sp"
+                            android:textStyle="bold"
+                            app:backgroundTint="#0284C7"
                             app:cornerRadius="18dp" />
 
                         <com.google.android.material.button.MaterialButton
@@ -750,7 +752,7 @@
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="0dp"
                             android:layout_height="36dp"
-                            android:layout_weight="1"
+                            android:layout_weight="0.9"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
                             android:maxLines="1"
@@ -973,7 +975,7 @@
                             app:cornerRadius="20dp" />
                     </LinearLayout>
 
-                    <!-- Volume & Media Row: Vol - | Play | Vol + -->
+                    <!-- Volume & Media Row: Vol - | Mute | Play | Vol + -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -984,7 +986,7 @@
                             android:id="@+id/btnKeyVolDown"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_weight="1"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
@@ -992,18 +994,35 @@
                             android:minWidth="0dp"
                             android:paddingStart="2dp"
                             android:paddingEnd="2dp"
-                            android:text="Vol -"
+                            android:text="Vol-"
                             android:textAllCaps="false"
-                            android:textSize="12sp"
-                            app:cornerRadius="20dp" />
+                            android:textSize="11sp"
+                            app:cornerRadius="18dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnKeyMute"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:text="Mute"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            app:cornerRadius="18dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnKeyPlayPause"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="6dp"
-                            android:layout_marginEnd="6dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
@@ -1013,14 +1032,15 @@
                             android:paddingEnd="2dp"
                             android:text="Play"
                             android:textAllCaps="false"
-                            android:textSize="12sp"
-                            app:cornerRadius="20dp" />
+                            android:textSize="11sp"
+                            app:cornerRadius="18dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnKeyVolUp"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
@@ -1028,10 +1048,10 @@
                             android:minWidth="0dp"
                             android:paddingStart="2dp"
                             android:paddingEnd="2dp"
-                            android:text="Vol +"
+                            android:text="Vol+"
                             android:textAllCaps="false"
-                            android:textSize="12sp"
-                            app:cornerRadius="20dp" />
+                            android:textSize="11sp"
+                            app:cornerRadius="18dp" />
                     </LinearLayout>
                 </LinearLayout>
             </FrameLayout>

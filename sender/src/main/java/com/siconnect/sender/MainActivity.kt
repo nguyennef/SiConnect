@@ -12,6 +12,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.text.InputFilter
 import android.text.InputType
 import android.view.MotionEvent
@@ -40,7 +41,9 @@ import com.siconnect.sender.network.NsdDiscoveryHelper
 import com.siconnect.sender.remote.AndroidTvDiscoveryHelper
 import com.siconnect.sender.remote.AndroidTvRemoteClient
 import com.siconnect.sender.remote.BluetoothHidRemoteController
+import com.siconnect.sender.remote.ParsedVoiceCommand
 import com.siconnect.sender.remote.TouchpadView
+import com.siconnect.sender.remote.VoiceCommandProcessor
 import com.siconnect.sender.service.ScreenCastService
 import com.siconnect.sender.ui.QrScannerActivity
 import com.siconnect.shared.AppUpdater
@@ -79,6 +82,18 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Cần quyền Bluetooth để dùng chế độ Remote/Chuột Bluetooth", Toast.LENGTH_LONG).show()
         }
         pendingBtAction = null
+    }
+
+    private val voiceRecognitionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                handleSpokenVoiceCommand(spoken)
+            }
+        }
     }
 
     private val qrScanLauncher = registerForActivityResult(
@@ -772,8 +787,103 @@ class MainActivity : AppCompatActivity() {
         binding.btnKeyVolUp.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_UP) }
         binding.btnKeyVolDown.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_DOWN) }
         binding.btnOpenKeyboard.setOnClickListener { showRemoteKeyboardDialog() }
+        binding.btnVoiceCommand.setOnClickListener { launchVoiceCommandRecognition() }
+        binding.btnVoiceCommand.setOnLongClickListener {
+            triggerDirectTvVoiceAssist()
+            true
+        }
 
         setupDraggableRemoteCapsule()
+    }
+
+    private fun launchVoiceCommandRecognition() {
+        val isReady = if (useBluetoothRemote) {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && btHidController?.isConnected() == true
+        } else {
+            atvRemoteClient.isConnected()
+        }
+        if (!isReady) {
+            Toast.makeText(this, "Hãy kết nối Bluetooth hoặc Wi-Fi với TV trước khi dùng giọng nói", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói: Mở YouTube, Mở TV360, Tìm phim, Tăng âm lượng...")
+        }
+        try {
+            voiceRecognitionLauncher.launch(intent)
+        } catch (_: Exception) {
+            // Fallback: trigger TV's native Voice Assistant directly if phone lacks speech recognizer
+            triggerDirectTvVoiceAssist()
+        }
+    }
+
+    private fun triggerDirectTvVoiceAssist() {
+        if (useBluetoothRemote) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val ctrl = btHidController
+                if (ctrl == null || !ctrl.isConnected()) {
+                    Toast.makeText(this, "Chưa kết nối Bluetooth tới TV Box", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_VOICE_COMMAND)
+                Toast.makeText(this, "Đã kích hoạt Trợ lý giọng nói trên TV", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            if (!atvRemoteClient.isConnected()) {
+                Toast.makeText(this, "Chưa kết nối Wi-Fi Android TV Remote", Toast.LENGTH_SHORT).show()
+                return
+            }
+            atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_VOICE_ASSIST)
+            Toast.makeText(this, "Đã kích hoạt Trợ lý giọng nói trên TV", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleSpokenVoiceCommand(spoken: String) {
+        when (val cmd = VoiceCommandProcessor.parse(spoken)) {
+            is ParsedVoiceCommand.NavKey -> {
+                val action = when (cmd.key) {
+                    ParsedVoiceCommand.KeyType.HOME -> RemoteAction.HOME
+                    ParsedVoiceCommand.KeyType.BACK -> RemoteAction.BACK
+                    ParsedVoiceCommand.KeyType.POWER -> RemoteAction.POWER
+                    ParsedVoiceCommand.KeyType.MUTE -> RemoteAction.MUTE
+                    ParsedVoiceCommand.KeyType.VOL_UP -> RemoteAction.VOL_UP
+                    ParsedVoiceCommand.KeyType.VOL_DOWN -> RemoteAction.VOL_DOWN
+                    ParsedVoiceCommand.KeyType.PLAY_PAUSE -> RemoteAction.PLAY_PAUSE
+                    ParsedVoiceCommand.KeyType.MENU -> RemoteAction.MENU
+                }
+                Toast.makeText(this, "Giọng nói: \"$spoken\"", Toast.LENGTH_SHORT).show()
+                repeat(cmd.repeat) { sendRemoteNavKey(action) }
+            }
+            is ParsedVoiceCommand.LaunchApp -> {
+                Toast.makeText(this, "Giọng nói: ${cmd.displayLabel}", Toast.LENGTH_SHORT).show()
+                if (useBluetoothRemote) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        btHidController?.sendSearchAndSubmit(cmd.searchQueryForTv)
+                    }
+                } else {
+                    if (!cmd.appLinkUrl.isNullOrBlank()) {
+                        atvRemoteClient.launchAppLink(cmd.appLinkUrl)
+                    } else {
+                        atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_SEARCH)
+                        atvRemoteClient.sendText(cmd.searchQueryForTv)
+                    }
+                }
+            }
+            is ParsedVoiceCommand.SearchOrType -> {
+                Toast.makeText(this, "Gửi tìm kiếm: \"${cmd.originalText}\"", Toast.LENGTH_SHORT).show()
+                if (useBluetoothRemote) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        btHidController?.sendAsciiText(cmd.asciiText, pressEnterAfter = true)
+                    }
+                } else {
+                    atvRemoteClient.sendText(cmd.originalText)
+                    atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_ENTER)
+                }
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -934,7 +1044,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Chưa kết nối Bluetooth tới TV Box", Toast.LENGTH_SHORT).show()
                     return
                 }
-                ctrl.sendAsciiText(text)
+                ctrl.sendAsciiText(VoiceCommandProcessor.toAsciiSearchText(text), pressEnterAfter = true)
             }
         } else {
             if (!atvRemoteClient.isConnected()) {
