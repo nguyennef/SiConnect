@@ -6,8 +6,10 @@ import android.view.SurfaceView
 import kotlin.math.roundToInt
 
 /**
- * Custom SurfaceView that automatically preserves the sender's Portrait or Landscape
- * aspect ratio without stretching or cropping on Android TV displays.
+ * Custom SurfaceView supporting two display modes on Android TV:
+ * - Fit (default): preserves exact Portrait/Landscape aspect ratio without cropping.
+ * - Fill/Zoom (toggle via TV OK button in landscape): scales to eliminate black side/top bars
+ *   when mirroring 20:9 phones playing 16:9 fullscreen YouTube videos on a 16:9 TV.
  */
 class AspectRatioSurfaceView @JvmOverloads constructor(
     context: Context,
@@ -17,6 +19,7 @@ class AspectRatioSurfaceView @JvmOverloads constructor(
 
     private var videoWidth = 16
     private var videoHeight = 9
+    private var fillLandscape = false
 
     fun setVideoSize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
@@ -24,6 +27,19 @@ class AspectRatioSurfaceView @JvmOverloads constructor(
         videoWidth = width
         videoHeight = height
         requestLayout()
+    }
+
+    fun toggleFillMode(): Boolean {
+        fillLandscape = !fillLandscape
+        requestLayout()
+        return fillLandscape
+    }
+
+    fun resetFillMode() {
+        if (fillLandscape) {
+            fillLandscape = false
+            requestLayout()
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -37,25 +53,32 @@ class AspectRatioSurfaceView @JvmOverloads constructor(
 
         val targetRatio = videoWidth.toFloat() / videoHeight.toFloat()
         val containerRatio = maxWidth.toFloat() / maxHeight.toFloat()
+        val isLandscapeVideo = videoWidth > videoHeight
 
         val measuredWidth: Int
         val measuredHeight: Int
-        if (targetRatio > containerRatio) {
-            // Video is wider than screen (e.g., ultra-wide landscape) -> fit width
-            measuredWidth = maxWidth
-            measuredHeight = (maxWidth / targetRatio).roundToInt().coerceAtMost(maxHeight)
+        if (fillLandscape && isLandscapeVideo) {
+            // Center-crop fill so 16:9 YouTube video inside a 20:9 phone screen fills 100% of a 16:9 TV
+            if (targetRatio > containerRatio) {
+                measuredHeight = maxHeight
+                measuredWidth = (maxHeight * targetRatio).roundToInt()
+            } else {
+                measuredWidth = maxWidth
+                measuredHeight = (maxWidth / targetRatio).roundToInt()
+            }
         } else {
-            // Video is taller than screen (e.g., portrait phone on 16:9 TV) -> fit height
-            measuredHeight = maxHeight
-            measuredWidth = (maxHeight * targetRatio).roundToInt().coerceAtMost(maxWidth)
+            if (targetRatio > containerRatio) {
+                measuredWidth = maxWidth
+                measuredHeight = (maxWidth / targetRatio).roundToInt().coerceAtMost(maxHeight)
+            } else {
+                measuredHeight = maxHeight
+                measuredWidth = (maxHeight * targetRatio).roundToInt().coerceAtMost(maxWidth)
+            }
         }
 
         setMeasuredDimension(measuredWidth, measuredHeight)
     }
 
-    /**
-     * Maps a local touch/mouse event inside this view to normalized [0..1] phone coordinates.
-     */
     fun toNormalizedCoordinates(localX: Float, localY: Float): Pair<Float, Float>? {
         if (width <= 0 || height <= 0) return null
         val nx = (localX / width.toFloat()).coerceIn(0f, 1f)

@@ -20,7 +20,7 @@ object SiConnectConfig {
     const val VIDEO_MIME_TYPE = "video/avc"
     const val LAN_BITRATE_BPS = 8_000_000
     const val LAN_FPS = 60
-    const val LAN_MAX_DIMENSION = 1280
+    const val LAN_MAX_DIMENSION = 1920
 
     const val INTERNET_BITRATE_BPS = 3_500_000
     const val INTERNET_FPS = 30

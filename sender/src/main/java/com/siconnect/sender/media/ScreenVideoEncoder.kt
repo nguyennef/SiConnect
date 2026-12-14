@@ -9,6 +9,8 @@ import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -17,6 +19,7 @@ import android.view.WindowManager
 import com.siconnect.sender.model.CastConfig
 import com.siconnect.shared.NetworkUtils
 import com.siconnect.shared.SiConnectConfig
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -60,13 +63,27 @@ class ScreenVideoEncoder(
     private var lastConfigBytes: ByteArray? = null
 
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val resizeExecutor = Executors.newSingleThreadExecutor()
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
             if (running.get()) {
-                checkAndHandleOrientationChange()
+                scheduleOrientationCheck()
             }
+        }
+    }
+
+    fun onConfigurationChanged() {
+        if (running.get()) {
+            scheduleOrientationCheck()
+        }
+    }
+
+    private fun scheduleOrientationCheck() {
+        resizeExecutor.execute {
+            checkAndHandleOrientationChange()
         }
     }
 
@@ -81,7 +98,7 @@ class ScreenVideoEncoder(
     fun start() {
         synchronized(lock) {
             if (running.getAndSet(true)) return
-            displayManager.registerDisplayListener(displayListener, null)
+            displayManager.registerDisplayListener(displayListener, mainHandler)
             startPipelineLocked()
         }
     }
@@ -113,6 +130,7 @@ class ScreenVideoEncoder(
             stopCodecLocked()
             virtualDisplay?.release()
             virtualDisplay = null
+            resizeExecutor.shutdownNow()
         }
     }
 
@@ -139,8 +157,9 @@ class ScreenVideoEncoder(
                 val dpi = context.resources.displayMetrics.densityDpi
                 val vd = virtualDisplay
                 if (vd != null) {
-                    vd.surface = newSurface
+                    vd.surface = null
                     vd.resize(newW, newH, dpi)
+                    vd.surface = newSurface
                 } else {
                     virtualDisplay = createVirtualDisplay(newW, newH, dpi, newSurface)
                 }
@@ -287,16 +306,31 @@ class ScreenVideoEncoder(
 
     @Suppress("DEPRECATION")
     private fun queryRealDisplayMetrics(): Triple<Int, Int, Int> {
+        val defaultDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+        val rotation = defaultDisplay?.rotation ?: 0
+        val isLandscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val rawW: Int
+        val rawH: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Service-context WindowManager.maximumWindowMetrics can stay locked in portrait bounds
+            // even after the phone rotates to landscape; orient explicitly using display.rotation.
             val bounds = wm.maximumWindowMetrics.bounds
-            val rotation = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
-            Triple(bounds.width(), bounds.height(), rotation)
+            rawW = bounds.width()
+            rawH = bounds.height()
         } else {
             val metrics = DisplayMetrics()
             wm.defaultDisplay.getRealMetrics(metrics)
-            Triple(metrics.widthPixels, metrics.heightPixels, wm.defaultDisplay.rotation)
+            rawW = metrics.widthPixels
+            rawH = metrics.heightPixels
         }
+
+        val shortEdge = minOf(rawW, rawH)
+        val longEdge = maxOf(rawW, rawH)
+        val orientedW = if (isLandscape) longEdge else shortEdge
+        val orientedH = if (isLandscape) shortEdge else longEdge
+        return Triple(orientedW, orientedH, rotation)
     }
 
     companion object {

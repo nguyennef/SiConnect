@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -117,6 +118,11 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        videoEncoder?.onConfigurationChanged()
     }
 
     override fun onDestroy() {

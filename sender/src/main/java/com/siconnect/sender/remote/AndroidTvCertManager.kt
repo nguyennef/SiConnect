@@ -17,10 +17,6 @@ import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -28,14 +24,11 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * Generates and persists a standard software RSA-2048 self-signed X.509 v3 client certificate
- * in a private PKCS#12 file inside `context.filesDir`.
- *
- * Using a software RSA key stored in PKCS#12 (instead of AndroidKeyStore hardware TEE/StrongBox)
- * avoids Conscrypt/BoringSSL `error:04000044:RSA routines:OPENSSL_internal:internal error` during
- * TLS mutual-authentication handshakes on HyperOS / MIUI / ColorOS / OneUI devices.
+ * (with BasicConstraints + SubjectAlternativeName matching `androidtvremote2`) in a private
+ * PKCS#12 file inside `context.filesDir`.
  */
 object AndroidTvCertManager {
-    private const val KEYSTORE_FILE_NAME = "atv_remote_client_v2.p12"
+    private const val KEYSTORE_FILE_NAME = "atv_remote_client_v3.p12"
     private const val KEY_ALIAS = "siconnect_atv_client"
     private val STORE_PASSWORD = "siconnect_atv_p12_pass".toCharArray()
 
@@ -82,7 +75,7 @@ object AndroidTvCertManager {
             init(ks, STORE_PASSWORD)
         }
 
-        // Android TV uses self-signed certificates verified out-of-band via the 6-hex-char pairing secret.
+        // Android TV uses self-signed certificates verified out-of-band via the pairing secret.
         @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
@@ -110,7 +103,8 @@ object AndroidTvCertManager {
     }
 
     /**
-     * Pure-DER X.509 v3 self-signed certificate generator using SHA256withRSA.
+     * Pure-DER X.509 v3 self-signed certificate generator matching androidtvremote2's
+     * certificate_generator.py (CN=atvremote, BasicConstraints ca=true pathLen=0, SAN DNS=atvremote).
      */
     private fun buildSelfSignedX509Certificate(keyPair: KeyPair): X509Certificate {
         // sha256WithRSAEncryption OID 1.2.840.113549.1.1.11 + NULL
@@ -123,28 +117,18 @@ object AndroidTvCertManager {
         )
 
         val dnName = derSequence(
-            // CN = SiConnect Remote (OID 2.5.4.3)
+            // CN = atvremote (OID 2.5.4.3)
             derSet(
                 derSequence(
                     byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x03),
-                    derUtf8String("SiConnect Remote")
-                )
-            ),
-            // O = SiConnect (OID 2.5.4.10)
-            derSet(
-                derSequence(
-                    byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x0A),
-                    derUtf8String("SiConnect")
+                    derUtf8String("atvremote")
                 )
             )
         )
 
-        val notBeforeDate = Date(System.currentTimeMillis() - 86_400_000L)
-        val utcFmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        // Wide validity window (2020-01-01 to 2049-12-31) immune to TV Box RTC clock drift
         val validity = derSequence(
-            derUtcTime(utcFmt.format(notBeforeDate)),
+            derUtcTime("200101000000Z"),
             derUtcTime("491231235959Z")
         )
 
@@ -154,6 +138,28 @@ object AndroidTvCertManager {
         // [0] EXPLICIT INTEGER 2 (X.509 v3)
         val versionV3 = derTagged(0xA0, derInteger(BigInteger.valueOf(2)))
 
+        // Extension 1: BasicConstraints (OID 2.5.29.19) -> SEQUENCE { BOOLEAN TRUE, INTEGER 0 }
+        val basicConstraintsValue = derSequence(
+            byteArrayOf(0x01, 0x01, 0xFF.toByte()),
+            derInteger(BigInteger.ZERO)
+        )
+        val basicConstraintsExt = derSequence(
+            byteArrayOf(0x06, 0x03, 0x55, 0x1D, 0x13),
+            derOctetString(basicConstraintsValue)
+        )
+
+        // Extension 2: SubjectAlternativeName (OID 2.5.29.17) -> SEQUENCE { [2] IMPLICIT "atvremote" }
+        val sanValue = derSequence(
+            derTagged(0x82, "atvremote".toByteArray(StandardCharsets.US_ASCII))
+        )
+        val sanExt = derSequence(
+            byteArrayOf(0x06, 0x03, 0x55, 0x1D, 0x11),
+            derOctetString(sanValue)
+        )
+
+        // [3] EXPLICIT SEQUENCE OF Extension
+        val extensions = derTagged(0xA3, derSequence(basicConstraintsExt, sanExt))
+
         val tbsCert = derSequence(
             versionV3,
             derInteger(serial),
@@ -161,7 +167,8 @@ object AndroidTvCertManager {
             dnName, // issuer
             validity,
             dnName, // subject
-            keyPair.public.encoded // already a DER SubjectPublicKeyInfo SEQUENCE
+            keyPair.public.encoded,
+            extensions
         )
 
         val signatureBytes = Signature.getInstance("SHA256withRSA").run {
@@ -183,6 +190,7 @@ object AndroidTvCertManager {
     private fun derSequence(vararg items: ByteArray): ByteArray = derTagged(0x30, concat(*items))
     private fun derSet(vararg items: ByteArray): ByteArray = derTagged(0x31, concat(*items))
     private fun derInteger(value: BigInteger): ByteArray = derTagged(0x02, value.toByteArray())
+    private fun derOctetString(bytes: ByteArray): ByteArray = derTagged(0x04, bytes)
     private fun derUtf8String(value: String): ByteArray =
         derTagged(0x0C, value.toByteArray(StandardCharsets.UTF_8))
 

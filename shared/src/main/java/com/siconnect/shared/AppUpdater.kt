@@ -42,7 +42,9 @@ object AppUpdater {
         variant: AppVariant,
         manifestUrl: String = SiConnectConfig.UPDATE_MANIFEST_URL
     ): UpdateInfo? = withContext(Dispatchers.IO) {
-        val conn = openFollowingRedirects(manifestUrl)
+        val sep = if (manifestUrl.contains("?")) "&" else "?"
+        val uncachedUrl = "$manifestUrl${sep}t=${System.currentTimeMillis()}"
+        val conn = openFollowingRedirects(uncachedUrl)
         try {
             val code = conn.responseCode
             if (code !in 200..299) {

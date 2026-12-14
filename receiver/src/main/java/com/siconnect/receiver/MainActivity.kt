@@ -386,6 +386,15 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
             handleDoubleBackDuringCast()
             return true
         }
+        if (isCasting && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)) {
+            val filled = binding.castSurfaceView.toggleFillMode()
+            showCastBanner(
+                if (filled) "Chế độ: Phóng to đầy màn hình TV (Nhấn OK để về vừa khung)"
+                else "Chế độ: Vừa khung tỷ lệ gốc (Nhấn OK để phóng to đầy TV)",
+                2_400L
+            )
+            return true
+        }
         return super.onKeyDown(keyCode, event)
     }
 
@@ -497,6 +506,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         remoteControlActive = false
         audioPlayer.stop()
         videoDecoder.resetSession()
+        binding.castSurfaceView.resetFillMode()
 
         binding.castContainer.visibility = View.GONE
         binding.standbyContainer.visibility = View.VISIBLE

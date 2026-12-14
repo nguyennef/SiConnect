@@ -85,24 +85,30 @@ class AndroidTvRemoteClient(
                     writeIntField(2, STATUS_OK)
                     writeMessageField(10) {
                         writeStringField(1, "atvremote") // service_name
-                        writeStringField(2, "SiConnect (${Build.MODEL})") // client_name
+                        writeStringField(2, "SiConnect") // clean ASCII client_name
                     }
                 }.toByteArray()
                 MiniProtobuf.writeDelimited(output, reqBytes)
 
                 // Loop through PairingRequestAck(11) -> Options(20) -> ConfigurationAck(31)
                 var readyForPin = false
+                var lastStep = "PairingRequest"
                 while (!readyForPin) {
                     val raw = MiniProtobuf.readDelimited(input)
-                        ?: throw IOException("TV đã đóng kết nối ghép đôi")
+                        ?: throw IOException("TV đã đóng kết nối ở bước $lastStep")
                     val fields = MiniProtobuf.parseFields(raw)
+                    val tvProto = fields.firstOrNull { it.number == 1 }?.asInt() ?: -1
                     val status = fields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
                     if (status != STATUS_OK) {
-                        throw IOException("TV từ chối ghép đôi (mã $status)")
+                        throw IOException(
+                            "TV từ chối ở bước $lastStep (mã $status, proto=$tvProto). " +
+                                "Thử vào Cài đặt TV → Ứng dụng hệ thống → Android TV Remote Service → Xóa dữ liệu, hoặc dùng tab Bluetooth (Chuột)."
+                        )
                     }
 
                     when {
                         fields.any { it.number == 11 } -> {
+                            lastStep = "Options"
                             // PairingRequestAck -> send Options (field 20)
                             val optBytes = MiniProtobuf.Writer().apply {
                                 writeIntField(1, 2)
@@ -118,14 +124,27 @@ class AndroidTvRemoteClient(
                             MiniProtobuf.writeDelimited(output, optBytes)
                         }
                         fields.any { it.number == 20 } -> {
+                            lastStep = "Configuration"
+                            // Respect TV's advertised encoding if present, defaulting to HEX / 6
+                            var encType = ENCODING_HEXADECIMAL
+                            var symLen = 6
+                            fields.firstOrNull { it.number == 20 }?.let { optField ->
+                                val optSub = MiniProtobuf.parseFields(optField.bytes)
+                                val outEnc = optSub.firstOrNull { it.number == 2 } ?: optSub.firstOrNull { it.number == 1 }
+                                if (outEnc != null) {
+                                    val encSub = MiniProtobuf.parseFields(outEnc.bytes)
+                                    encSub.firstOrNull { it.number == 1 }?.asInt()?.let { if (it > 0) encType = it }
+                                    encSub.firstOrNull { it.number == 2 }?.asInt()?.let { if (it in 4..8) symLen = it }
+                                }
+                            }
                             // Options -> send Configuration (field 30)
                             val cfgBytes = MiniProtobuf.Writer().apply {
                                 writeIntField(1, 2)
                                 writeIntField(2, STATUS_OK)
                                 writeMessageField(30) {
                                     writeMessageField(1) { // encoding
-                                        writeIntField(1, ENCODING_HEXADECIMAL)
-                                        writeIntField(2, 6)
+                                        writeIntField(1, encType)
+                                        writeIntField(2, symLen)
                                     }
                                     writeIntField(2, ROLE_INPUT) // client_role
                                 }

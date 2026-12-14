@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.util.Log
+import com.siconnect.shared.SiConnectConfig
 import kotlinx.coroutines.delay
 import java.net.Inet4Address
 import java.util.ArrayDeque
@@ -14,11 +15,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class DiscoveredAndroidTv(
     val name: String,
     val hostIp: String,
-    val port: Int
+    val port: Int,
+    val hasAtvV2: Boolean = false
 )
 
 /**
- * Discovers Android TV / Google TV / ATV ROM devices on LAN advertising `_androidtvremote2._tcp.`.
+ * Discovers TVs on LAN across all relevant mDNS service types simultaneously:
+ * - `_androidtvremote2._tcp.` (Android TV Remote v2)
+ * - `_androidtvremote._tcp.` (Legacy Android TV Remote v1)
+ * - `_lowlatencycast._tcp.` (SiConnect TV receiver app)
+ *
+ * This guarantees that any TV Box reachable by SiConnect Screen Casting is also immediately
+ * discovered in the Remote TV tab.
  */
 class AndroidTvDiscoveryHelper(context: Context) {
     private val appContext = context.applicationContext
@@ -29,7 +37,7 @@ class AndroidTvDiscoveryHelper(context: Context) {
     suspend fun discoverDevices(durationMs: Long = 3_500L): List<DiscoveredAndroidTv> {
         val found = ConcurrentHashMap<String, DiscoveredAndroidTv>()
         val resolveLock = Any()
-        val pending = ArrayDeque<NsdServiceInfo>()
+        val pending = ArrayDeque<Pair<String, NsdServiceInfo>>()
         var resolving = false
         val active = AtomicBoolean(true)
 
@@ -48,8 +56,9 @@ class AndroidTvDiscoveryHelper(context: Context) {
                 resolving = true
                 pending.removeFirst()
             }
+            val (serviceType, info) = next
             try {
-                nsdManager.resolveService(next, object : NsdManager.ResolveListener {
+                nsdManager.resolveService(info, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                         synchronized(resolveLock) { resolving = false }
                         resolveNext()
@@ -58,10 +67,24 @@ class AndroidTvDiscoveryHelper(context: Context) {
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
                         val host = resolved.host
                         val ip = if (host is Inet4Address) host.hostAddress else host?.hostAddress
-                        val name = resolved.serviceName.orEmpty().ifBlank { ip.orEmpty() }
-                        val port = if (resolved.port in 1..65535) resolved.port else AndroidTvRemoteClient.REMOTE_PORT
                         if (!ip.isNullOrBlank()) {
-                            found[ip] = DiscoveredAndroidTv(name = name, hostIp = ip, port = port)
+                            val isAtv2 = serviceType == SERVICE_ATV_V2
+                            val rawName = resolved.serviceName.orEmpty()
+                            val cleanName = when {
+                                serviceType == SiConnectConfig.NSD_SERVICE_TYPE -> "SiConnect TV ($ip)"
+                                rawName.isNotBlank() -> rawName
+                                else -> "Android TV ($ip)"
+                            }
+                            val existing = found[ip]
+                            // Prefer real TV name & ATV v2 flag over fallback SiConnect name
+                            if (existing == null || (isAtv2 && !existing.hasAtvV2)) {
+                                found[ip] = DiscoveredAndroidTv(
+                                    name = if (isAtv2 && rawName.isNotBlank()) rawName else (existing?.name ?: cleanName),
+                                    hostIp = ip,
+                                    port = AndroidTvRemoteClient.REMOTE_PORT,
+                                    hasAtvV2 = isAtv2 || (existing?.hasAtvV2 == true)
+                                )
+                            }
                         }
                         synchronized(resolveLock) { resolving = false }
                         resolveNext()
@@ -73,35 +96,49 @@ class AndroidTvDiscoveryHelper(context: Context) {
             }
         }
 
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                Log.w(TAG, "ATV NSD start failed: $errorCode")
-            }
+        val serviceTypes = listOf(
+            SERVICE_ATV_V2,
+            SERVICE_ATV_V1,
+            SiConnectConfig.NSD_SERVICE_TYPE
+        )
+        val activeListeners = mutableListOf<NsdManager.DiscoveryListener>()
 
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-            override fun onDiscoveryStarted(serviceType: String) = Unit
-            override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
-
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!active.get()) return
-                synchronized(resolveLock) {
-                    pending.addLast(serviceInfo)
+        for (type in serviceTypes) {
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    Log.w(TAG, "NSD start failed for $type: $errorCode")
                 }
-                resolveNext()
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                override fun onDiscoveryStarted(serviceType: String) = Unit
+                override fun onDiscoveryStopped(serviceType: String) = Unit
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    if (!active.get()) return
+                    synchronized(resolveLock) {
+                        pending.addLast(type to serviceInfo)
+                    }
+                    resolveNext()
+                }
+            }
+            try {
+                nsdManager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+                activeListeners.add(listener)
+            } catch (e: Exception) {
+                Log.w(TAG, "discoverServices failed for $type: ${e.message}")
             }
         }
 
         try {
-            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
             delay(durationMs)
-        } catch (e: Exception) {
-            Log.w(TAG, "ATV NSD discovery error: ${e.message}")
         } finally {
             active.set(false)
-            try {
-                nsdManager.stopServiceDiscovery(listener)
-            } catch (_: Exception) {
+            for (l in activeListeners) {
+                try {
+                    nsdManager.stopServiceDiscovery(l)
+                } catch (_: Exception) {
+                }
             }
             try {
                 if (multicastLock?.isHeld == true) {
@@ -111,11 +148,14 @@ class AndroidTvDiscoveryHelper(context: Context) {
             }
         }
 
-        return found.values.sortedBy { it.name.lowercase() }
+        return found.values.sortedWith(
+            compareByDescending<DiscoveredAndroidTv> { it.hasAtvV2 }.thenBy { it.name.lowercase() }
+        )
     }
 
     companion object {
         private const val TAG = "AtvDiscoveryHelper"
-        private const val SERVICE_TYPE = "_androidtvremote2._tcp."
+        private const val SERVICE_ATV_V2 = "_androidtvremote2._tcp."
+        private const val SERVICE_ATV_V1 = "_androidtvremote._tcp."
     }
 }
