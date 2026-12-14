@@ -39,22 +39,45 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Decode optional release keystore
+      - name: Prepare APK signing keystore
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/release.jks"
-            echo "SIGNING_KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+            KEYSTORE_FILE="${{ runner.temp }}/release.jks"
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            {
+              echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_FILE"
+              echo "SIGNING_STORE_PASSWORD=$STORE_PASS"
+              echo "SIGNING_KEY_ALIAS=$KEY_ALIAS"
+              echo "SIGNING_KEY_PASSWORD=$KEY_PASS"
+            } >> "$GITHUB_ENV"
+          else
+            KEYSTORE_FILE="${{ runner.temp }}/siconnect-ci.keystore"
+            keytool -genkeypair \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias siconnect \
+              -storepass siconnect \
+              -keypass siconnect \
+              -dname "CN=SiConnect CI,O=SiConnect,C=VN"
+            {
+              echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_FILE"
+              echo "SIGNING_STORE_PASSWORD=siconnect"
+              echo "SIGNING_KEY_ALIAS=siconnect"
+              echo "SIGNING_KEY_PASSWORD=siconnect"
+            } >> "$GITHUB_ENV"
           fi
 
       - name: Build release APKs (:sender and :receiver)
         shell: bash
-        env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           set -o pipefail
           gradle :sender:assembleRelease :receiver:assembleRelease --no-daemon 2>&1 | tee gradle-build.log || {
