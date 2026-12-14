@@ -512,6 +512,11 @@ class ReceiverServer(
 
         try {
             socket.soTimeout = 10_000
+            try {
+                // Keep TCP send buffer tight (64KB) so live TV mirror never builds up seconds of stale video lag
+                socket.sendBufferSize = 64 * 1024
+            } catch (_: Exception) {
+            }
             listener.onTvRemoteConnected(deviceName)
 
             val heartbeatJob = scope.launch {
@@ -580,7 +585,8 @@ class ReceiverServer(
     ) {
         private val open = AtomicBoolean(true)
         private val controlQueue = ArrayBlockingQueue<Packet>(64)
-        private val videoQueue = ArrayBlockingQueue<Packet>(4)
+        private val videoQueue = ArrayBlockingQueue<Packet>(2)
+        private val queueSignal = Object()
         private var writerThread: Thread? = null
 
         fun isOpen(): Boolean = open.get()
@@ -589,7 +595,14 @@ class ReceiverServer(
             writerThread = Thread({
                 while (open.get() && !socket.isClosed) {
                     try {
-                        val pkt = controlQueue.poll() ?: videoQueue.poll(15, TimeUnit.MILLISECONDS) ?: continue
+                        val pkt = controlQueue.poll() ?: videoQueue.poll() ?: run {
+                            synchronized(queueSignal) {
+                                if (controlQueue.isEmpty() && videoQueue.isEmpty() && open.get()) {
+                                    queueSignal.wait(25)
+                                }
+                            }
+                            controlQueue.poll() ?: videoQueue.poll()
+                        } ?: continue
                         writer.writePacket(pkt)
                     } catch (_: InterruptedException) {
                         break
@@ -602,8 +615,14 @@ class ReceiverServer(
                 }
                 open.set(false)
             }, "SiConnect-TvRemoteWriter").apply {
-                priority = Thread.NORM_PRIORITY + 1
+                priority = Thread.MAX_PRIORITY
                 start()
+            }
+        }
+
+        private fun wakeWriter() {
+            synchronized(queueSignal) {
+                queueSignal.notifyAll()
             }
         }
 
@@ -614,11 +633,13 @@ class ReceiverServer(
                 controlQueue.poll()
                 controlQueue.offer(pkt)
             }
+            wakeWriter()
         }
 
         fun enqueueHeartbeat() {
             if (!open.get()) return
             controlQueue.offer(Packet(PacketType.HEARTBEAT, NetworkUtils.nowMicros(), ByteArray(0)))
+            wakeWriter()
         }
 
         fun enqueueVideo(type: Byte, timestampUs: Long, payload: ByteArray, isConfig: Boolean) {
@@ -633,12 +654,14 @@ class ReceiverServer(
                     videoQueue.offer(pkt)
                 }
             }
+            wakeWriter()
         }
 
         fun close() {
             if (!open.getAndSet(false)) return
             controlQueue.clear()
             videoQueue.clear()
+            wakeWriter()
             writerThread?.interrupt()
             closeQuietly(socket)
         }

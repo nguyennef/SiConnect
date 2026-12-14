@@ -22,6 +22,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.siconnect.sender.databinding.ActivityTvMirrorViewerBinding
 import com.siconnect.sender.remote.ParsedVoiceCommand
+import com.siconnect.sender.remote.RemoteHaptics
 import com.siconnect.sender.remote.SiConnectWifiRemoteClient
 import com.siconnect.sender.remote.VoiceCommandProcessor
 import com.siconnect.shared.ControlMessage
@@ -31,8 +32,8 @@ import kotlin.math.hypot
 
 /**
  * Full-screen interactive live TV screen viewer on the phone.
- * Displays real-time H.264 video from the Android TV Box over LAN and maps finger taps/swipes
- * directly onto the TV screen via SiConnect TV's Accessibility remote service.
+ * Displays real-time low-latency H.264 video from the Android TV Box over LAN, maps finger taps/swipes
+ * directly onto the TV UI, and provides a tactile D-pad + quick bar with automatic Bluetooth HID fallback.
  */
 class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
@@ -88,6 +89,7 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding.tvMirrorSurface.holder.addCallback(this)
         setupTouchInput()
         setupControls()
+        refreshAccessibilityBanner()
 
         SiConnectWifiRemoteClient.videoListener = object : SiConnectWifiRemoteClient.VideoListener {
             override fun onVideoFormat(width: Int, height: Int) {
@@ -104,11 +106,11 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     hasRenderedFrame = true
                     runOnUiThread {
                         binding.mirrorLoadingOverlay.visibility = View.GONE
-                        val accOk = SiConnectWifiRemoteClient.accessibilityEnabled
-                        binding.tvMirrorStatus.text = if (accOk) {
-                            "Đang xem TV • Chạm / vuốt trực tiếp để điều khiển"
+                        refreshAccessibilityBanner()
+                        binding.tvMirrorStatus.text = if (SiConnectWifiRemoteClient.accessibilityEnabled) {
+                            "Đang xem TV • Chạm trực tiếp hoặc dùng D-Pad bên dưới"
                         } else {
-                            "Đang xem TV • Bật \"Remote Wi-Fi\" trên TV để chạm điều khiển"
+                            "Đang xem TV • Hãy bật 'Bật Remote Wi-Fi' trên TV để chạm"
                         }
                     }
                 }
@@ -116,6 +118,7 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
             override fun onMirrorStatus(active: Boolean, message: String) {
                 runOnUiThread {
+                    refreshAccessibilityBanner()
                     if (message.isNotBlank()) {
                         binding.tvMirrorStatus.text = message
                         if (!hasRenderedFrame) {
@@ -142,6 +145,54 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 
+    private fun refreshAccessibilityBanner() {
+        val accEnabled = SiConnectWifiRemoteClient.accessibilityEnabled
+        binding.bannerAccWarning.visibility = if (accEnabled) View.GONE else View.VISIBLE
+    }
+
+    private fun showTouchRipple(surfaceX: Float, surfaceY: Float) {
+        val dot = binding.vTouchIndicator
+        val halfDot = 21f * resources.displayMetrics.density
+        val targetX = binding.tvMirrorSurface.x + surfaceX - halfDot
+        val targetY = binding.tvMirrorSurface.y + surfaceY - halfDot
+        dot.animate().cancel()
+        dot.x = targetX
+        dot.y = targetY
+        dot.scaleX = 0.5f
+        dot.scaleY = 0.5f
+        dot.alpha = 1f
+        dot.visibility = View.VISIBLE
+        dot.animate()
+            .scaleX(1.35f)
+            .scaleY(1.35f)
+            .alpha(0f)
+            .setDuration(260L)
+            .withEndAction { dot.visibility = View.GONE }
+            .start()
+    }
+
+    private fun sendMirrorKey(keyName: String) {
+        val isVolumeOrMedia = keyName == "VOL_UP" || keyName == "VOL_DOWN" ||
+            keyName == "MUTE" || keyName == "PLAY_PAUSE"
+
+        if (SiConnectWifiRemoteClient.accessibilityEnabled || isVolumeOrMedia) {
+            SiConnectWifiRemoteClient.sendKey(keyName)
+            return
+        }
+
+        // Automatic fallback to Bluetooth HID if paired & connected while TV Accessibility is still OFF
+        val sentViaBt = SiConnectWifiRemoteClient.bluetoothKeyFallback?.invoke(keyName) == true
+        if (!sentViaBt) {
+            // Still send over Wi-Fi so TV can report status, and prompt user clearly
+            SiConnectWifiRemoteClient.sendKey(keyName)
+            Toast.makeText(
+                this,
+                "Cần bật 'Bật Remote Wi-Fi' trên TV Box (hoặc kết nối Bluetooth) để bấm nút",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchInput() {
         binding.tvMirrorSurface.setOnTouchListener { v, event ->
@@ -158,6 +209,10 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     val distPx = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble())
                     val duration = (System.currentTimeMillis() - downTimeMs).toInt().coerceIn(40, 1_200)
 
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    RemoteHaptics.vibrateClick(this, strong = false)
+                    showTouchRipple(event.x, event.y)
+
                     if (!SiConnectWifiRemoteClient.accessibilityEnabled) {
                         Toast.makeText(
                             this,
@@ -166,7 +221,6 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         ).show()
                     }
 
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (distPx < 24.0) {
                         SiConnectWifiRemoteClient.sendTouch(
                             TouchEventPayload(
@@ -196,6 +250,30 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun setupControls() {
+        binding.bannerAccWarning.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Cách bật chạm & điều khiển Wi-Fi (làm 1 lần)")
+                .setMessage(
+                    "Android TV cần cấp quyền Hỗ trợ tiếp cận 1 lần để điện thoại có thể chạm trực tiếp vào màn hình TV:\n\n" +
+                        "1. Mở app SiConnect TV trên TV Box.\n" +
+                        "2. Bấm nút \"Bật Remote Wi-Fi\" ở góc trên bên phải.\n" +
+                        "3. Chọn SiConnect TV và chuyển sang BẬT.\n\n" +
+                        "Mẹo: Trong lúc chưa bật, nếu bạn đã ghép đôi Bluetooth với TV Box, các nút D-Pad (◀ ▲ OK ▼ ▶) bên dưới vẫn tự động hoạt động qua Bluetooth!"
+                )
+                .setPositiveButton("Đã hiểu", null)
+                .show()
+        }
+
+        // Attach physical remote feel (micro-vibration + press animation) to every button
+        val lightButtons = listOf(
+            binding.btnMirrorLeft, binding.btnMirrorUp, binding.btnMirrorDown, binding.btnMirrorRight,
+            binding.btnMirrorBack, binding.btnMirrorHome, binding.btnMirrorType,
+            binding.btnMirrorVolDown, binding.btnMirrorVolUp, binding.btnMirrorRotate, binding.btnMirrorClose
+        )
+        lightButtons.forEach { RemoteHaptics.attachPhysicalButtonFeel(it, strong = false) }
+        RemoteHaptics.attachPhysicalButtonFeel(binding.btnMirrorOk, strong = true)
+        RemoteHaptics.attachPhysicalButtonFeel(binding.btnMirrorVoice, strong = true)
+
         binding.btnMirrorClose.setOnClickListener { finish() }
 
         binding.btnMirrorRotate.setOnClickListener {
@@ -207,10 +285,16 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
 
-        binding.btnMirrorBack.setOnClickListener { SiConnectWifiRemoteClient.sendKey("BACK") }
-        binding.btnMirrorHome.setOnClickListener { SiConnectWifiRemoteClient.sendKey("HOME") }
-        binding.btnMirrorVolDown.setOnClickListener { SiConnectWifiRemoteClient.sendKey("VOL_DOWN") }
-        binding.btnMirrorVolUp.setOnClickListener { SiConnectWifiRemoteClient.sendKey("VOL_UP") }
+        binding.btnMirrorLeft.setOnClickListener { sendMirrorKey("LEFT") }
+        binding.btnMirrorUp.setOnClickListener { sendMirrorKey("UP") }
+        binding.btnMirrorOk.setOnClickListener { sendMirrorKey("OK") }
+        binding.btnMirrorDown.setOnClickListener { sendMirrorKey("DOWN") }
+        binding.btnMirrorRight.setOnClickListener { sendMirrorKey("RIGHT") }
+
+        binding.btnMirrorBack.setOnClickListener { sendMirrorKey("BACK") }
+        binding.btnMirrorHome.setOnClickListener { sendMirrorKey("HOME") }
+        binding.btnMirrorVolDown.setOnClickListener { sendMirrorKey("VOL_DOWN") }
+        binding.btnMirrorVolUp.setOnClickListener { sendMirrorKey("VOL_UP") }
 
         binding.btnMirrorType.setOnClickListener {
             val input = EditText(this).apply {
@@ -224,7 +308,11 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 .setPositiveButton("Gửi") { _, _ ->
                     val text = input.text?.toString().orEmpty()
                     if (text.isNotEmpty()) {
-                        SiConnectWifiRemoteClient.sendText(text + "\n")
+                        if (SiConnectWifiRemoteClient.accessibilityEnabled) {
+                            SiConnectWifiRemoteClient.sendText(text + "\n")
+                        } else if (SiConnectWifiRemoteClient.bluetoothTextFallback?.invoke(text) != true) {
+                            SiConnectWifiRemoteClient.sendText(text + "\n")
+                        }
                     }
                 }
                 .setNegativeButton("Hủy", null)
@@ -258,10 +346,15 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     ParsedVoiceCommand.KeyType.PLAY_PAUSE -> "PLAY_PAUSE"
                     ParsedVoiceCommand.KeyType.MENU -> "MENU"
                 }
-                repeat(cmd.repeat) { SiConnectWifiRemoteClient.sendKey(keyName) }
+                repeat(cmd.repeat) { sendMirrorKey(keyName) }
             }
             is ParsedVoiceCommand.SwitchTvChannel -> {
-                SiConnectWifiRemoteClient.sendText((cmd.channelDigits ?: cmd.channelName) + "\n")
+                val text = cmd.channelDigits ?: cmd.channelName
+                if (SiConnectWifiRemoteClient.accessibilityEnabled) {
+                    SiConnectWifiRemoteClient.sendText(text + "\n")
+                } else {
+                    SiConnectWifiRemoteClient.bluetoothTextFallback?.invoke(text)
+                }
             }
             is ParsedVoiceCommand.LaunchApp -> {
                 val action = if (cmd.appKeyword == "youtube") ControlMessage.ACTION_OPEN_YOUTUBE else ControlMessage.ACTION_LAUNCH_APP

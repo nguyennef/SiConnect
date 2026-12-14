@@ -65,6 +65,7 @@ class WifiSwipePadView @JvmOverloads constructor(
                 handler.removeCallbacks(longPressRunnable)
                 handler.postDelayed(longPressRunnable, 550L)
                 isPressed = true
+                animate().scaleX(0.97f).scaleY(0.97f).setDuration(45L).start()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -83,6 +84,7 @@ class WifiSwipePadView @JvmOverloads constructor(
                         if (dy > 0f) "DOWN" else "UP"
                     }
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    RemoteHaptics.vibrateClick(context, strong = false)
                     listener?.onSwipeDirection(key)
                     // Reset anchor so user can keep sliding continuously across multiple items!
                     anchorX = event.x
@@ -94,10 +96,12 @@ class WifiSwipePadView @JvmOverloads constructor(
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 isPressed = false
+                animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
                 if (!didSwipe && !didLongPress) {
                     val dist = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble())
                     if (dist <= tapSlopPx) {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        RemoteHaptics.vibrateClick(context, strong = true)
                         listener?.onTapOk()
                     }
                 }
@@ -107,6 +111,7 @@ class WifiSwipePadView @JvmOverloads constructor(
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 isPressed = false
+                animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
                 return true
             }
         }

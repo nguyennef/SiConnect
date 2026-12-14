@@ -71,6 +71,12 @@ class TvAccessibilityRemoteService : AccessibilityService() {
 
         when (event.action) {
             TouchEventPayload.ACTION_TAP -> {
+                // On Android TV (Leanback / TV360 / Settings), many views ignore raw touch gestures.
+                // First find the deepest interactive AccessibilityNodeInfo at (startX, startY)
+                // and perform ACTION_FOCUS + ACTION_CLICK directly; fall back to dispatchGesture.
+                if (clickNodeAtScreenPosition(startX, startY)) {
+                    return
+                }
                 path.moveTo(startX, startY)
                 path.lineTo(startX, startY)
                 durationMs = event.durationMs.toLong().coerceIn(30L, 120L)
@@ -97,6 +103,65 @@ class TvAccessibilityRemoteService : AccessibilityService() {
             .addStroke(stroke)
             .build()
         dispatchGesture(gesture, null, null)
+    }
+
+    private fun clickNodeAtScreenPosition(x: Float, y: Float): Boolean {
+        val ix = x.toInt()
+        val iy = y.toInt()
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        try {
+            windows?.forEach { win ->
+                win.root?.let { roots.add(it) }
+            }
+        } catch (_: Exception) {
+        }
+        if (roots.isEmpty()) {
+            rootInActiveWindow?.let { roots.add(it) }
+        }
+        if (roots.isEmpty()) return false
+
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        val rect = Rect()
+
+        fun scan(node: AccessibilityNodeInfo) {
+            if (!node.isVisibleToUser) return
+            node.getBoundsInScreen(rect)
+            if (rect.isEmpty || !rect.contains(ix, iy)) return
+
+            if (node.isClickable || node.isFocusable) {
+                val area = rect.width().toLong() * rect.height().toLong()
+                if (area in 1 until bestArea) {
+                    bestArea = area
+                    bestNode = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child)
+            }
+        }
+
+        for (root in roots) {
+            scan(root)
+        }
+
+        val target = bestNode ?: return false
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        // Walk up to nearest clickable ancestor if leaf was only focusable
+        var parent = target.parent
+        var depth = 0
+        while (parent != null && depth < 5) {
+            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            parent = parent.parent
+            depth++
+        }
+        return false
     }
 
     private fun handleNavKey(keyName: String): Boolean {

@@ -49,6 +49,10 @@ object SiConnectWifiRemoteClient {
     private val stateListeners = CopyOnWriteArrayList<StateListener>()
     @Volatile
     var videoListener: VideoListener? = null
+    @Volatile
+    var bluetoothKeyFallback: ((keyName: String) -> Boolean)? = null
+    @Volatile
+    var bluetoothTextFallback: ((text: String) -> Boolean)? = null
 
     private val connectingOrConnected = AtomicBoolean(false)
     @Volatile
@@ -95,8 +99,9 @@ object SiConnectWifiRemoteClient {
             try {
                 sock = Socket().apply {
                     tcpNoDelay = true
-                    receiveBufferSize = SiConnectConfig.SOCKET_BUFFER_BYTES
-                    sendBufferSize = 128 * 1024
+                    // Tight 64KB buffer prevents stale live TV mirror frames from piling up in kernel memory
+                    receiveBufferSize = 64 * 1024
+                    sendBufferSize = 64 * 1024
                     keepAlive = true
                     connect(InetSocketAddress(ip, port), 3_000)
                     soTimeout = 10_000

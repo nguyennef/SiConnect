@@ -42,6 +42,7 @@ import com.siconnect.sender.remote.AndroidTvDiscoveryHelper
 import com.siconnect.sender.remote.AndroidTvRemoteClient
 import com.siconnect.sender.remote.BluetoothHidRemoteController
 import com.siconnect.sender.remote.ParsedVoiceCommand
+import com.siconnect.sender.remote.RemoteHaptics
 import com.siconnect.sender.remote.SiConnectWifiRemoteClient
 import com.siconnect.sender.remote.TouchpadView
 import com.siconnect.sender.remote.VoiceCommandProcessor
@@ -223,6 +224,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        SiConnectWifiRemoteClient.bluetoothKeyFallback = null
+        SiConnectWifiRemoteClient.bluetoothTextFallback = null
         wifiRemoteStateListener?.let { SiConnectWifiRemoteClient.removeStateListener(it) }
         SiConnectWifiRemoteClient.disconnect()
         atvRemoteClient.release()
@@ -576,6 +579,12 @@ class MainActivity : AppCompatActivity() {
         }
         wifiRemoteStateListener = siWifiListener
         SiConnectWifiRemoteClient.addStateListener(siWifiListener)
+        SiConnectWifiRemoteClient.bluetoothKeyFallback = { keyName ->
+            sendKeyViaBluetoothIfConnected(keyName)
+        }
+        SiConnectWifiRemoteClient.bluetoothTextFallback = { text ->
+            sendTextViaBluetoothIfConnected(text)
+        }
 
         atvRemoteClient = AndroidTvRemoteClient(this, object : AndroidTvRemoteClient.Listener {
             override fun onStatusChanged(connected: Boolean, message: String) {
@@ -993,7 +1002,52 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        // Real physical TV remote feel: crisp micro-vibration + press-down spring animation on every button
+        val lightRemoteButtons = listOf(
+            binding.btnDpadUp, binding.btnDpadDown, binding.btnDpadLeft, binding.btnDpadRight,
+            binding.btnKeyBack, binding.btnKeyHome, binding.btnKeyMenu, binding.btnKeyPlayPause,
+            binding.btnKeyMute, binding.btnKeyVolUp, binding.btnKeyVolDown,
+            binding.btnOpenKeyboard, binding.btnMouseLeft, binding.btnMouseRight,
+            binding.btnToggleSwipeMode, binding.btnCapsuleTvMirror
+        )
+        lightRemoteButtons.forEach { RemoteHaptics.attachPhysicalButtonFeel(it, strong = false) }
+        RemoteHaptics.attachPhysicalButtonFeel(binding.btnDpadOk, strong = true)
+        RemoteHaptics.attachPhysicalButtonFeel(binding.btnKeyPower, strong = true)
+        RemoteHaptics.attachPhysicalButtonFeel(binding.btnVoiceCommand, strong = true)
+
         setupDraggableRemoteCapsule()
+    }
+
+    private fun sendKeyViaBluetoothIfConnected(keyName: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        val ctrl = btHidController ?: return false
+        if (!ctrl.isConnected()) return false
+        when (keyName.uppercase()) {
+            "UP" -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_UP)
+            "DOWN" -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_DOWN)
+            "LEFT" -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_LEFT)
+            "RIGHT" -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_RIGHT)
+            "OK", "ENTER" -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_ENTER)
+            "BACK" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_BACK)
+            "HOME" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_HOME)
+            "MENU" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_MENU)
+            "PLAY_PAUSE" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_PLAY_PAUSE)
+            "POWER" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_POWER)
+            "MUTE" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_MUTE)
+            "VOL_UP" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_VOL_UP)
+            "VOL_DOWN" -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_VOL_DOWN)
+            "BACKSPACE" -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_BACKSPACE)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun sendTextViaBluetoothIfConnected(text: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        val ctrl = btHidController ?: return false
+        if (!ctrl.isConnected()) return false
+        ctrl.sendAsciiText(VoiceCommandProcessor.toAsciiSearchText(text), pressEnterAfter = true)
+        return true
     }
 
     private fun launchVoiceCommandRecognition() {
@@ -1389,8 +1443,14 @@ class MainActivity : AppCompatActivity() {
         when (remoteTransport) {
             RemoteTransport.SICONNECT_WIFI -> {
                 if (!SiConnectWifiRemoteClient.isConnected()) {
+                    if (sendKeyViaBluetoothIfConnected(action.name)) return
                     connectSiConnectWifi(openMirrorAfter = false)
                     return
+                }
+                val isVolOrMedia = action == RemoteAction.VOL_UP || action == RemoteAction.VOL_DOWN ||
+                    action == RemoteAction.MUTE || action == RemoteAction.PLAY_PAUSE
+                if (!SiConnectWifiRemoteClient.accessibilityEnabled && !isVolOrMedia) {
+                    if (sendKeyViaBluetoothIfConnected(action.name)) return
                 }
                 SiConnectWifiRemoteClient.sendKey(action.name)
             }
