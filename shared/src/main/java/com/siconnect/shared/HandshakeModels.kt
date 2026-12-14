@@ -63,7 +63,8 @@ data class HandshakeRequest(
     val videoHeight: Int,
     val videoFps: Int,
     val audioSampleRate: Int,
-    val audioChannels: Int
+    val audioChannels: Int,
+    val sessionType: String = SESSION_CAST
 ) {
     fun toBytes(): ByteArray {
         val json = JSONObject().apply {
@@ -78,11 +79,16 @@ data class HandshakeRequest(
             put("videoFps", videoFps)
             put("audioSampleRate", audioSampleRate)
             put("audioChannels", audioChannels)
+            put("sessionType", sessionType)
         }
         return json.toString().toByteArray(StandardCharsets.UTF_8)
     }
 
     companion object {
+        const val SESSION_CAST = "cast"
+        const val SESSION_QUICK_CONTROL = "quick_control"
+        const val SESSION_TV_REMOTE = "tv_remote"
+
         fun fromBytes(bytes: ByteArray): HandshakeRequest {
             val json = JSONObject(String(bytes, StandardCharsets.UTF_8))
             return HandshakeRequest(
@@ -96,7 +102,8 @@ data class HandshakeRequest(
                 videoHeight = json.optInt("videoHeight", 1280),
                 videoFps = json.optInt("videoFps", SiConnectConfig.LAN_FPS),
                 audioSampleRate = json.optInt("audioSampleRate", SiConnectConfig.AUDIO_SAMPLE_RATE_LAN),
-                audioChannels = json.optInt("audioChannels", SiConnectConfig.AUDIO_CHANNELS_LAN)
+                audioChannels = json.optInt("audioChannels", SiConnectConfig.AUDIO_CHANNELS_LAN),
+                sessionType = json.optString("sessionType", SESSION_CAST)
             )
         }
     }
@@ -152,6 +159,11 @@ data class ControlMessage(
         const val ACTION_DISCONNECT = "disconnect"
         const val ACTION_LAUNCH_APP = "launch_app"
         const val ACTION_OPEN_YOUTUBE = "open_youtube"
+        const val ACTION_TV_KEY = "tv_key"
+        const val ACTION_TV_TEXT = "tv_text"
+        const val ACTION_TV_START_MIRROR = "tv_start_mirror"
+        const val ACTION_TV_STOP_MIRROR = "tv_stop_mirror"
+        const val ACTION_TV_STATUS = "tv_status"
 
         fun fromBytes(bytes: ByteArray): ControlMessage {
             val json = JSONObject(String(bytes, StandardCharsets.UTF_8))

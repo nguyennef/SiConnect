@@ -57,6 +57,11 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <activity
+            android:name=".ui.TvMirrorViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false" />
+
         <service
             android:name=".service.ScreenCastService"
             android:enabled="true"

@@ -17,4 +17,5 @@
     <string name="remote_hint">Chuột TV: Click / Kéo / Cuộn để điều khiển điện thoại • Back x2 để thoát</string>
     <string name="relay_dialog_title">Máy chủ Internet Relay (WebSocket)</string>
     <string name="relay_dialog_hint">wss://relay.siconnect.dev/ws</string>
+    <string name="tv_accessibility_desc">Cho phép điện thoại cùng mạng Wi-Fi điều khiển TV Box (bàn vuốt, gõ tiếng Việt, chạm trực tiếp màn hình TV) qua SiConnect.</string>
 </resources>

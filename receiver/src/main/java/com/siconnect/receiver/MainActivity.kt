@@ -1,14 +1,18 @@
 package com.siconnect.receiver
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -21,6 +25,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -33,6 +38,8 @@ import com.siconnect.receiver.media.AudioPlayer
 import com.siconnect.receiver.media.VideoDecoder
 import com.siconnect.receiver.network.NsdAdvertiser
 import com.siconnect.receiver.network.ReceiverServer
+import com.siconnect.receiver.remote.TvAccessibilityRemoteService
+import com.siconnect.receiver.service.TvMirrorService
 import com.siconnect.receiver.util.QrCodeGenerator
 import com.siconnect.receiver.util.TvAppLauncher
 import com.siconnect.shared.AppUpdater
@@ -68,6 +75,26 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
 
     private var lastBackPressMs = 0L
     private var pendingUpdateToInstall: UpdateInfo? = null
+    private var mirrorPromptPending = false
+
+    private val tvMirrorProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        mirrorPromptPending = false
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            TvMirrorService.start(this, result.resultCode, data)
+            Toast.makeText(this, "Đang chia sẻ màn hình TV về điện thoại", Toast.LENGTH_SHORT).show()
+            // Move TV receiver to background so user immediately sees & controls the TV Home/apps
+            moveTaskToBack(true)
+        } else {
+            receiverServer.sendRemoteStatus(
+                accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this),
+                mirroringActive = false,
+                message = "Đã từ chối chia sẻ màn hình trên TV Box"
+            )
+        }
+    }
 
     // Reverse touch/mouse tracking on TV Box
     private var pointerDownX = 0f
@@ -124,10 +151,18 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         setupBackNavigation()
 
         updatePinDisplay()
+        attachTvMirrorSink()
         receiverServer.startLanServer(currentPin)
         refreshNetworkAndBroadcast()
         registerNetworkMonitor()
         checkForTvUpdate(manual = false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_REQUEST_TV_MIRROR, false)) {
+            promptTvMirrorPermission()
+        }
     }
 
     private fun loadOrCreatePersistentPin(): String {
@@ -151,6 +186,13 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
     override fun onResume() {
         super.onResume()
         enterImmersiveMode()
+        updateWifiRemoteButtonState()
+        if (::receiverServer.isInitialized && receiverServer.hasActiveRemoteClient()) {
+            receiverServer.sendRemoteStatus(
+                accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this),
+                mirroringActive = TvMirrorService.isMirrorRunning
+            )
+        }
         val queuedUpdate = pendingUpdateToInstall
         if (queuedUpdate != null && AppUpdater.canInstallPackages(this)) {
             pendingUpdateToInstall = null
@@ -162,13 +204,120 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
         unregisterNetworkMonitor()
+        TvMirrorService.frameSink = null
+        TvMirrorService.stop(this)
         nsdAdvertiser.stopAdvertising()
         receiverServer.stopAll()
         audioPlayer.stop()
         videoDecoder.release()
     }
 
+    private fun attachTvMirrorSink() {
+        TvMirrorService.frameSink = object : TvMirrorService.FrameSink {
+            override fun onMirrorStateChanged(active: Boolean) {
+                if (::receiverServer.isInitialized) {
+                    receiverServer.sendRemoteStatus(
+                        accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this@MainActivity),
+                        mirroringActive = active,
+                        message = if (active) "Đang xem trực tiếp màn hình TV" else "Đã dừng chia sẻ màn hình TV"
+                    )
+                }
+            }
+
+            override fun onMirrorFormat(width: Int, height: Int) {
+                if (::receiverServer.isInitialized) {
+                    receiverServer.sendMirrorVideoFormat(width, height)
+                }
+            }
+
+            override fun onMirrorConfig(csdBytes: ByteArray, timestampUs: Long) {
+                if (::receiverServer.isInitialized) {
+                    receiverServer.sendMirrorVideoConfig(csdBytes, timestampUs)
+                }
+            }
+
+            override fun onMirrorFrame(frameBytes: ByteArray, timestampUs: Long) {
+                if (::receiverServer.isInitialized) {
+                    receiverServer.sendMirrorVideoFrame(frameBytes, timestampUs)
+                }
+            }
+
+            override fun onMirrorError(message: String) {
+                if (::receiverServer.isInitialized) {
+                    receiverServer.sendRemoteStatus(
+                        accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this@MainActivity),
+                        mirroringActive = false,
+                        message = message
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateWifiRemoteButtonState() {
+        val enabled = TvAccessibilityRemoteService.isServiceEnabled(this)
+        binding.btnEnableWifiRemote.text = if (enabled) "Remote Wi-Fi: BẬT ✓" else "Bật Remote Wi-Fi"
+    }
+
+    private fun promptTvMirrorPermission() {
+        if (TvMirrorService.isMirrorRunning) {
+            TvMirrorService.requestKeyFrame(this)
+            receiverServer.sendRemoteStatus(
+                accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this),
+                mirroringActive = true,
+                message = "Đang xem trực tiếp màn hình TV"
+            )
+            return
+        }
+        if (mirrorPromptPending) return
+        mirrorPromptPending = true
+        receiverServer.sendRemoteStatus(
+            accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this),
+            mirroringActive = false,
+            message = "Hãy bấm \"Bắt đầu ngay\" trên màn hình TV để xem & chạm TV trên điện thoại"
+        )
+        try {
+            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            tvMirrorProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+        } catch (e: Exception) {
+            mirrorPromptPending = false
+            receiverServer.sendRemoteStatus(
+                accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this),
+                mirroringActive = false,
+                message = "TV Box không hỗ trợ chia sẻ màn hình: ${e.message}"
+            )
+        }
+    }
+
     private fun setupStandbyButtons() {
+        updateWifiRemoteButtonState()
+        binding.btnEnableWifiRemote.setOnClickListener {
+            if (TvAccessibilityRemoteService.isServiceEnabled(this)) {
+                Toast.makeText(
+                    this,
+                    "Điều khiển Wi-Fi qua điện thoại đã sẵn sàng (không cần bật lại)!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Bật điều khiển TV qua Wi-Fi")
+                    .setMessage(
+                        "Để dùng màn hình điện thoại vuốt/chạm điều khiển TV qua Wi-Fi (không cần Bluetooth):\n\n" +
+                            "1. Bấm \"Mở Cài đặt Hỗ trợ tiếp cận\".\n" +
+                            "2. Tìm \"SiConnect TV\" và chuyển sang BẬT (chỉ cần làm 1 lần)."
+                    )
+                    .setPositiveButton("Mở Cài đặt Hỗ trợ tiếp cận") { _, _ ->
+                        try {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        } catch (_: Exception) {
+                            Toast.makeText(this, "Vào Cài đặt TV → Tùy chọn thiết bị → Hỗ trợ tiếp cận → SiConnect TV", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    .setNegativeButton("Để sau", null)
+                    .show()
+            }
+        }
+
         binding.btnCheckUpdate.setOnClickListener {
             checkForTvUpdate(manual = true)
         }
@@ -630,6 +779,85 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         }
     }
 
+    override fun onTvRemoteConnected(deviceName: String) {
+        val accEnabled = TvAccessibilityRemoteService.isServiceEnabled(this)
+        receiverServer.sendRemoteStatus(
+            accessibilityEnabled = accEnabled,
+            mirroringActive = TvMirrorService.isMirrorRunning,
+            message = if (accEnabled) {
+                "Đã kết nối SiConnect Wi-Fi ($deviceName)"
+            } else {
+                "Đã kết nối Wi-Fi — Hãy bấm \"Bật Remote Wi-Fi\" trên TV (1 lần) để dùng vuốt/chạm & bàn phím"
+            }
+        )
+    }
+
+    override fun onTvRemoteDisconnected() {
+        runOnUiThread {
+            TvMirrorService.stop(this)
+        }
+    }
+
+    override fun onTvRemoteKey(keyName: String) {
+        runOnUiThread {
+            val handled = TvAccessibilityRemoteService.executeKey(this, keyName)
+            if (!handled && !TvAccessibilityRemoteService.isServiceEnabled(this)) {
+                receiverServer.sendRemoteStatus(
+                    accessibilityEnabled = false,
+                    mirroringActive = TvMirrorService.isMirrorRunning,
+                    message = "Trên TV Box: mở SiConnect TV → bấm \"Bật Remote Wi-Fi\" (Hỗ trợ tiếp cận) 1 lần để dùng phím điều hướng"
+                )
+            }
+        }
+    }
+
+    override fun onTvRemoteText(text: String) {
+        runOnUiThread {
+            TvAccessibilityRemoteService.injectText(text)
+        }
+    }
+
+    override fun onTvRemoteTouch(event: TouchEventPayload) {
+        runOnUiThread {
+            TvAccessibilityRemoteService.dispatchTouch(event)
+        }
+    }
+
+    override fun onTvMirrorRequested() {
+        runOnUiThread {
+            if (TvMirrorService.isMirrorRunning) {
+                TvMirrorService.requestKeyFrame(this)
+                receiverServer.sendRemoteStatus(
+                    accessibilityEnabled = TvAccessibilityRemoteService.isServiceEnabled(this),
+                    mirroringActive = true,
+                    message = "Đang xem trực tiếp màn hình TV"
+                )
+            } else {
+                try {
+                    val bringFront = Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra(EXTRA_REQUEST_TV_MIRROR, true)
+                    }
+                    startActivity(bringFront)
+                } catch (_: Exception) {
+                    promptTvMirrorPermission()
+                }
+            }
+        }
+    }
+
+    override fun onTvMirrorStopped() {
+        runOnUiThread {
+            TvMirrorService.stop(this)
+        }
+    }
+
+    override fun onTvMirrorKeyFrameRequested() {
+        runOnUiThread {
+            TvMirrorService.requestKeyFrame(this)
+        }
+    }
+
     override fun onSessionEnded(sessionId: Long, reason: String) {
         runOnUiThread {
             if (isCasting && sessionId == activeSessionId) {
@@ -642,5 +870,6 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         private const val DOUBLE_BACK_WINDOW_MS = 2_000L
         private const val TV_PREFS_NAME = "siconnect_tv_prefs"
         private const val KEY_TV_PIN = "persistent_pin"
+        private const val EXTRA_REQUEST_TV_MIRROR = "extra_request_tv_mirror"
     }
 }

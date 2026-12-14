@@ -27,12 +27,14 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -56,6 +58,14 @@ class ReceiverServer(
         fun onVideoFrame(frameBytes: ByteArray, timestampUs: Long)
         fun onAudioFrame(pcmBytes: ByteArray, timestampUs: Long)
         fun onQuickLaunchCommand(action: String, query: String)
+        fun onTvRemoteConnected(deviceName: String)
+        fun onTvRemoteDisconnected()
+        fun onTvRemoteKey(keyName: String)
+        fun onTvRemoteText(text: String)
+        fun onTvRemoteTouch(event: TouchEventPayload)
+        fun onTvMirrorRequested()
+        fun onTvMirrorStopped()
+        fun onTvMirrorKeyFrameRequested()
         fun onSessionEnded(sessionId: Long, reason: String)
     }
 
@@ -71,6 +81,8 @@ class ReceiverServer(
     private var acceptJob: Job? = null
 
     private var activeSession: ActiveSession? = null
+    private val remoteLock = Any()
+    private var activeRemoteSession: RemoteTcpSession? = null
 
     // Optional Internet Relay state
     private val okHttpClient = OkHttpClient.Builder()
@@ -198,10 +210,49 @@ class ReceiverServer(
         running.set(false)
         disableRelay()
         disconnectActiveSession("Ứng dụng TV đã đóng")
+        synchronized(remoteLock) {
+            activeRemoteSession?.close()
+            activeRemoteSession = null
+        }
         closeQuietly(serverSocket)
         serverSocket = null
         acceptJob?.cancel()
         scope.cancel()
+    }
+
+    fun hasActiveRemoteClient(): Boolean = synchronized(remoteLock) { activeRemoteSession != null }
+
+    fun sendRemoteStatus(accessibilityEnabled: Boolean, mirroringActive: Boolean, message: String = "") {
+        val remote = synchronized(remoteLock) { activeRemoteSession } ?: return
+        val statusJson = JSONObject().apply {
+            put("accessibility", accessibilityEnabled)
+            put("mirroring", mirroringActive)
+            put("message", message)
+        }.toString()
+        remote.enqueueControl(
+            ControlMessage(action = ControlMessage.ACTION_TV_STATUS, reason = statusJson).toBytes()
+        )
+    }
+
+    fun sendMirrorVideoFormat(width: Int, height: Int) {
+        val remote = synchronized(remoteLock) { activeRemoteSession } ?: return
+        remote.enqueueControl(
+            ControlMessage(
+                action = ControlMessage.ACTION_VIDEO_FORMAT,
+                width = width,
+                height = height
+            ).toBytes()
+        )
+    }
+
+    fun sendMirrorVideoConfig(csdBytes: ByteArray, timestampUs: Long) {
+        val remote = synchronized(remoteLock) { activeRemoteSession } ?: return
+        remote.enqueueVideo(PacketType.VIDEO_CONFIG, timestampUs, csdBytes, isConfig = true)
+    }
+
+    fun sendMirrorVideoFrame(frameBytes: ByteArray, timestampUs: Long) {
+        val remote = synchronized(remoteLock) { activeRemoteSession } ?: return
+        remote.enqueueVideo(PacketType.VIDEO_FRAME, timestampUs, frameBytes, isConfig = false)
     }
 
     private suspend fun handleTcpClient(socket: Socket) {
@@ -246,6 +297,12 @@ class ReceiverServer(
                     receiverName = Build.MODEL
                 ).toBytes()
             )
+
+            // Persistent Wi-Fi Remote & Live TV Mirror session (does not interrupt casting)
+            if (request.sessionType == HandshakeRequest.SESSION_TV_REMOTE) {
+                handleTvRemoteSession(socket, reader, writer, request.deviceName)
+                return
+            }
 
             // Control-only quick command session (e.g. voice open YouTube / launch TV app)
             // Does not replace or interrupt an active casting session.
@@ -435,6 +492,155 @@ class ReceiverServer(
         }
         if (cleared) {
             listener.onSessionEnded(session.id, reason)
+        }
+    }
+
+    private fun handleTvRemoteSession(
+        socket: Socket,
+        reader: PacketReader,
+        writer: PacketWriter,
+        deviceName: String
+    ) {
+        val remoteSession = RemoteTcpSession(socket, writer)
+        val previous = synchronized(remoteLock) {
+            val prev = activeRemoteSession
+            activeRemoteSession = remoteSession
+            prev
+        }
+        previous?.close()
+        remoteSession.startWriter()
+
+        try {
+            socket.soTimeout = 10_000
+            listener.onTvRemoteConnected(deviceName)
+
+            val heartbeatJob = scope.launch {
+                while (isActive && !socket.isClosed && remoteSession.isOpen()) {
+                    delay(2_000)
+                    remoteSession.enqueueHeartbeat()
+                }
+            }
+
+            try {
+                while (running.get() && !socket.isClosed && remoteSession.isOpen()) {
+                    val packet = try {
+                        reader.readPacketOrNull() ?: break
+                    } catch (_: SocketTimeoutException) {
+                        Log.w(TAG, "TV remote client heartbeat timeout")
+                        break
+                    }
+                    when (packet.type) {
+                        PacketType.TOUCH_EVENT -> {
+                            TouchEventPayload.fromBytes(packet.payload)?.let {
+                                listener.onTvRemoteTouch(it)
+                            }
+                        }
+                        PacketType.CONTROL -> {
+                            val msg = ControlMessage.fromBytes(packet.payload)
+                            when (msg.action) {
+                                ControlMessage.ACTION_TV_KEY -> listener.onTvRemoteKey(msg.reason)
+                                ControlMessage.ACTION_TV_TEXT -> listener.onTvRemoteText(msg.reason)
+                                ControlMessage.ACTION_OPEN_YOUTUBE,
+                                ControlMessage.ACTION_LAUNCH_APP -> listener.onQuickLaunchCommand(msg.action, msg.reason)
+                                ControlMessage.ACTION_TV_START_MIRROR -> listener.onTvMirrorRequested()
+                                ControlMessage.ACTION_TV_STOP_MIRROR -> listener.onTvMirrorStopped()
+                                ControlMessage.ACTION_REQUEST_KEYFRAME -> listener.onTvMirrorKeyFrameRequested()
+                                ControlMessage.ACTION_DISCONNECT -> break
+                            }
+                        }
+                        PacketType.HEARTBEAT -> {
+                            // Keepalive received
+                        }
+                    }
+                }
+            } finally {
+                heartbeatJob.cancel()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "TV remote session ended: ${e.message}")
+        } finally {
+            remoteSession.close()
+            val cleared = synchronized(remoteLock) {
+                if (activeRemoteSession === remoteSession) {
+                    activeRemoteSession = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (cleared) {
+                listener.onTvRemoteDisconnected()
+            }
+        }
+    }
+
+    private inner class RemoteTcpSession(
+        private val socket: Socket,
+        private val writer: PacketWriter
+    ) {
+        private val open = AtomicBoolean(true)
+        private val controlQueue = ArrayBlockingQueue<Packet>(64)
+        private val videoQueue = ArrayBlockingQueue<Packet>(4)
+        private var writerThread: Thread? = null
+
+        fun isOpen(): Boolean = open.get()
+
+        fun startWriter() {
+            writerThread = Thread({
+                while (open.get() && !socket.isClosed) {
+                    try {
+                        val pkt = controlQueue.poll() ?: videoQueue.poll(15, TimeUnit.MILLISECONDS) ?: continue
+                        writer.writePacket(pkt)
+                    } catch (_: InterruptedException) {
+                        break
+                    } catch (e: Exception) {
+                        if (open.get()) {
+                            Log.w(TAG, "Remote writer error: ${e.message}")
+                        }
+                        break
+                    }
+                }
+                open.set(false)
+            }, "SiConnect-TvRemoteWriter").apply {
+                priority = Thread.NORM_PRIORITY + 1
+                start()
+            }
+        }
+
+        fun enqueueControl(payload: ByteArray) {
+            if (!open.get()) return
+            val pkt = Packet(PacketType.CONTROL, NetworkUtils.nowMicros(), payload)
+            if (!controlQueue.offer(pkt)) {
+                controlQueue.poll()
+                controlQueue.offer(pkt)
+            }
+        }
+
+        fun enqueueHeartbeat() {
+            if (!open.get()) return
+            controlQueue.offer(Packet(PacketType.HEARTBEAT, NetworkUtils.nowMicros(), ByteArray(0)))
+        }
+
+        fun enqueueVideo(type: Byte, timestampUs: Long, payload: ByteArray, isConfig: Boolean) {
+            if (!open.get()) return
+            val pkt = Packet(type, timestampUs, payload)
+            if (!videoQueue.offer(pkt)) {
+                if (isConfig) {
+                    videoQueue.clear()
+                    videoQueue.offer(pkt)
+                } else {
+                    videoQueue.poll()
+                    videoQueue.offer(pkt)
+                }
+            }
+        }
+
+        fun close() {
+            if (!open.getAndSet(false)) return
+            controlQueue.clear()
+            videoQueue.clear()
+            writerThread?.interrupt()
+            closeQuietly(socket)
         }
     }
 

@@ -483,21 +483,23 @@
                         android:id="@+id/toggleRemoteTransport"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        app:checkedButton="@id/btnRemoteWifi"
+                        app:checkedButton="@id/btnRemoteSiWifi"
                         app:selectionRequired="true"
                         app:singleSelection="true">
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnRemoteWifi"
+                            android:id="@+id/btnRemoteSiWifi"
                             style="?attr/materialButtonOutlinedStyle"
                             android:layout_width="0dp"
                             android:layout_height="38dp"
-                            android:layout_weight="1"
+                            android:layout_weight="1.15"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
-                            android:text="@string/remote_mode_wifi"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="Wi-Fi TV"
                             android:textAllCaps="false"
-                            android:textSize="12sp" />
+                            android:textSize="11sp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnRemoteBluetooth"
@@ -507,18 +509,78 @@
                             android:layout_weight="1"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
-                            android:text="@string/remote_mode_bt"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="Bluetooth"
                             android:textAllCaps="false"
-                            android:textSize="12sp" />
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRemoteWifi"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="0.95"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="ATV cũ"
+                            android:textAllCaps="false"
+                            android:textSize="11sp" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
 
-                    <!-- Wi-Fi Android TV Remote Panel -->
+                    <!-- SiConnect Direct Wi-Fi Remote + Live TV Mirror Panel (Default) -->
+                    <LinearLayout
+                        android:id="@+id/panelSiWifiRemote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnConnectSiWifi"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1.15"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:paddingStart="6dp"
+                            android:paddingEnd="6dp"
+                            android:text="Kết nối Wi-Fi TV"
+                            android:textAllCaps="false"
+                            android:textColor="@android:color/white"
+                            android:textSize="12sp"
+                            app:backgroundTint="@color/sender_primary_btn"
+                            app:cornerRadius="10dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenTvMirror"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:paddingStart="6dp"
+                            android:paddingEnd="6dp"
+                            android:text="Xem &amp; Chạm TV"
+                            android:textAllCaps="false"
+                            android:textColor="@color/sender_accent"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            app:cornerRadius="10dp" />
+                    </LinearLayout>
+
+                    <!-- Legacy Wi-Fi Android TV Remote Panel -->
                     <LinearLayout
                         android:id="@+id/panelWifiRemote"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:orientation="vertical">
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -833,12 +895,81 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- Authentic Circular D-Pad Wheel (164dp x 164dp) -->
-                    <FrameLayout
+                    <!-- Quick SiConnect Wi-Fi Controls: Swipe Pad vs D-Pad + Live TV Screen Mirror -->
+                    <LinearLayout
+                        android:id="@+id/rowSiWifiControls"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnToggleSwipeMode"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="32dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="Đổi sang D-Pad"
+                            android:textAllCaps="false"
+                            android:textSize="10sp"
+                            app:cornerRadius="12dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnCapsuleTvMirror"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="32dp"
+                            android:layout_marginStart="5dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="Xem màn TV"
+                            android:textAllCaps="false"
+                            android:textColor="@color/sender_accent"
+                            android:textSize="10sp"
+                            android:textStyle="bold"
+                            app:cornerRadius="12dp" />
+                    </LinearLayout>
+
+                    <!-- Google TV / Google Home Style Wi-Fi Swipe Pad (164dp x 164dp) -->
+                    <com.siconnect.sender.remote.WifiSwipePadView
+                        android:id="@+id/wifiSwipePad"
                         android:layout_width="164dp"
                         android:layout_height="164dp"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:background="@drawable/bg_dpad_circle">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="center"
+                            android:gravity="center"
+                            android:padding="14dp"
+                            android:text="BÀN VUỐT WI-FI\n\n▲ ◀  OK  ▶ ▼\n\nVuốt điều hướng\nChạm: OK • Giữ: Menu"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </com.siconnect.sender.remote.WifiSwipePadView>
+
+                    <!-- Authentic Circular D-Pad Wheel (164dp x 164dp) -->
+                    <FrameLayout
+                        android:id="@+id/dpadCircleContainer"
+                        android:layout_width="164dp"
+                        android:layout_height="164dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_dpad_circle"
+                        android:visibility="gone"
+                        tools:visibility="visible">
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnDpadUp"
