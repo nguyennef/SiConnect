@@ -1,7 +1,9 @@
 package com.siconnect.sender
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,7 +12,11 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -26,6 +32,10 @@ import com.siconnect.sender.model.CastConfig
 import com.siconnect.sender.model.CastState
 import com.siconnect.sender.model.CastStateHolder
 import com.siconnect.sender.network.NsdDiscoveryHelper
+import com.siconnect.sender.remote.AndroidTvDiscoveryHelper
+import com.siconnect.sender.remote.AndroidTvRemoteClient
+import com.siconnect.sender.remote.BluetoothHidRemoteController
+import com.siconnect.sender.remote.TouchpadView
 import com.siconnect.sender.service.ScreenCastService
 import com.siconnect.sender.ui.QrScannerActivity
 import com.siconnect.shared.NetworkMode
@@ -36,6 +46,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var nsdDiscoveryHelper: NsdDiscoveryHelper
+    private lateinit var atvDiscoveryHelper: AndroidTvDiscoveryHelper
+    private lateinit var atvRemoteClient: AndroidTvRemoteClient
+    private var btHidController: BluetoothHidRemoteController? = null
+
+    private var useBluetoothRemote = false
+    private var pendingBtAction: (() -> Unit)? = null
 
     private var resolvedHostIp: String = ""
     private var resolvedPort: Int = SiConnectConfig.DEFAULT_TCP_PORT
@@ -43,6 +59,18 @@ class MainActivity : AppCompatActivity() {
     private var selectedNetworkMode: NetworkMode = NetworkMode.LAN
     private var awaitingAccessibilityEnable = false
     private var pendingCastConfig: CastConfig? = null
+
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val allGranted = results.values.all { it }
+        if (allGranted) {
+            pendingBtAction?.invoke()
+        } else {
+            Toast.makeText(this, "Cần quyền Bluetooth để dùng chế độ Remote/Chuột Bluetooth", Toast.LENGTH_LONG).show()
+        }
+        pendingBtAction = null
+    }
 
     private val qrScanLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -60,6 +88,10 @@ class MainActivity : AppCompatActivity() {
                 binding.etPin.setText(pin)
                 binding.tvTargetInfo.text = "Đã quét TV thành công: $ip:$port (PIN $pin)"
                 binding.tvTargetInfo.setTextColor(ContextCompat.getColor(this, R.color.sender_status_ok))
+                if (binding.etRemoteTvIp.text.isNullOrBlank()) {
+                    binding.etRemoteTvIp.setText(ip)
+                    saveLastRemoteIp(ip)
+                }
             }
         }
     }
@@ -115,12 +147,29 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         nsdDiscoveryHelper = NsdDiscoveryHelper(this)
-        binding.etRelayUrl.setText(SiConnectConfig.DEFAULT_RELAY_URL)
+        atvDiscoveryHelper = AndroidTvDiscoveryHelper(this)
+        initRemoteControllers()
 
+        binding.etRelayUrl.setText(SiConnectConfig.DEFAULT_RELAY_URL)
+        val savedTvIp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_LAST_TV_IP, "").orEmpty()
+        if (savedTvIp.isNotBlank()) {
+            binding.etRemoteTvIp.setText(savedTvIp)
+        }
+
+        setupMainTabs()
         setupConnectionSection()
         setupConfigurationSwitches()
         setupPrimaryActionButton()
+        setupRemoteTvSection()
         observeCastState()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        atvRemoteClient.release()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            btHidController?.release()
+        }
     }
 
     override fun onResume() {
@@ -430,5 +479,441 @@ class MainActivity : AppCompatActivity() {
         binding.switchVideo.isEnabled = editable
         binding.switchAudio.isEnabled = editable
         binding.switchRemoteControl.isEnabled = editable
+    }
+
+    // ==================== REMOTE TV (WI-FI ATV v2 + BLUETOOTH HID) ====================
+
+    private fun initRemoteControllers() {
+        atvRemoteClient = AndroidTvRemoteClient(object : AndroidTvRemoteClient.Listener {
+            override fun onStatusChanged(connected: Boolean, message: String) {
+                runOnUiThread {
+                    if (!useBluetoothRemote) {
+                        updateRemoteStatus(connected, message)
+                    }
+                    binding.btnConnectAtv.setText(
+                        if (connected) R.string.btn_disconnect_remote else R.string.btn_connect_remote
+                    )
+                }
+            }
+
+            override fun onPairingCodeRequested(tvHost: String) {
+                runOnUiThread { showAtvPairingPinDialog(tvHost) }
+            }
+
+            override fun onPairingCompleted(tvHost: String) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Ghép đôi TV thành công! Đang kết nối Remote...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            override fun onError(message: String) {
+                runOnUiThread {
+                    if (!useBluetoothRemote) {
+                        updateRemoteStatus(false, message, isError = true)
+                    }
+                    Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        })
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            btHidController = BluetoothHidRemoteController(
+                this,
+                object : BluetoothHidRemoteController.Listener {
+                    override fun onBluetoothStateChanged(
+                        connected: Boolean,
+                        deviceName: String?,
+                        statusText: String
+                    ) {
+                        runOnUiThread {
+                            if (useBluetoothRemote) {
+                                updateRemoteStatus(connected, statusText)
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    private fun setupMainTabs() {
+        binding.toggleMainTab.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val showRemote = checkedId == R.id.btnTabRemote
+            binding.castSection.visibility = if (showRemote) View.GONE else View.VISIBLE
+            binding.remoteSection.visibility = if (showRemote) View.VISIBLE else View.GONE
+
+            if (showRemote && binding.etRemoteTvIp.text.isNullOrBlank() && resolvedHostIp.isNotBlank()) {
+                binding.etRemoteTvIp.setText(resolvedHostIp)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun setupRemoteTvSection() {
+        binding.toggleRemoteTransport.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            useBluetoothRemote = checkedId == R.id.btnRemoteBluetooth
+
+            binding.panelWifiRemote.visibility = if (useBluetoothRemote) View.GONE else View.VISIBLE
+            binding.panelBtRemote.visibility = if (useBluetoothRemote) View.VISIBLE else View.GONE
+            binding.panelTouchpad.visibility = if (useBluetoothRemote) View.VISIBLE else View.GONE
+
+            if (useBluetoothRemote) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    updateRemoteStatus(
+                        false,
+                        "Chế độ Bluetooth HID yêu cầu điện thoại Android 9 trở lên",
+                        isError = true
+                    )
+                } else {
+                    ensureBluetoothPermissions {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            btHidController?.startProfile()
+                        }
+                    }
+                }
+            } else {
+                val connected = atvRemoteClient.isConnected()
+                updateRemoteStatus(
+                    connected,
+                    if (connected) "Đã kết nối Android TV Remote Wi-Fi" else getString(R.string.remote_status_idle)
+                )
+            }
+        }
+
+        // --- Wi-Fi Android TV Remote v2 actions ---
+        binding.btnDiscoverAtv.setOnClickListener {
+            binding.btnDiscoverAtv.isEnabled = false
+            updateRemoteStatus(false, "Đang quét tìm Android TV trong mạng Wi-Fi...")
+            lifecycleScope.launch {
+                val devices = atvDiscoveryHelper.discoverDevices()
+                binding.btnDiscoverAtv.isEnabled = true
+                if (devices.isEmpty()) {
+                    updateRemoteStatus(
+                        false,
+                        "Không tìm thấy Android TV qua mDNS — hãy nhập IP TV Box thủ công hoặc quét QR bên tab Trình chiếu"
+                    )
+                } else if (devices.size == 1) {
+                    val tv = devices.first()
+                    binding.etRemoteTvIp.setText(tv.hostIp)
+                    saveLastRemoteIp(tv.hostIp)
+                    updateRemoteStatus(false, "Tìm thấy TV: ${tv.name} (${tv.hostIp}) — Bấm Ghép đôi TV hoặc Kết nối")
+                } else {
+                    val labels = devices.map { "${it.name} (${it.hostIp})" }.toTypedArray()
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Chọn Android TV")
+                        .setItems(labels) { _, which ->
+                            val tv = devices[which]
+                            binding.etRemoteTvIp.setText(tv.hostIp)
+                            saveLastRemoteIp(tv.hostIp)
+                            updateRemoteStatus(false, "Đã chọn ${tv.name} (${tv.hostIp}) — Bấm Ghép đôi TV hoặc Kết nối")
+                        }
+                        .show()
+                }
+            }
+        }
+
+        binding.btnPairAtv.setOnClickListener {
+            val ip = binding.etRemoteTvIp.text?.toString()?.trim().orEmpty()
+            if (ip.isBlank()) {
+                Toast.makeText(this, "Vui lòng nhập IP TV Box hoặc bấm Tìm TV", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            saveLastRemoteIp(ip)
+            atvRemoteClient.startPairing(ip)
+        }
+
+        binding.btnConnectAtv.setOnClickListener {
+            if (atvRemoteClient.isConnected()) {
+                atvRemoteClient.disconnect()
+                return@setOnClickListener
+            }
+            val ip = binding.etRemoteTvIp.text?.toString()?.trim().orEmpty()
+            if (ip.isBlank()) {
+                Toast.makeText(this, "Vui lòng nhập IP TV Box hoặc bấm Tìm TV", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            saveLastRemoteIp(ip)
+            atvRemoteClient.connectRemote(ip)
+        }
+
+        // --- Bluetooth HID actions ---
+        binding.btnBtSelectDevice.setOnClickListener {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                Toast.makeText(this, "Bluetooth HID yêu cầu Android 9+", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            ensureBluetoothPermissions {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return@ensureBluetoothPermissions
+                val ctrl = btHidController ?: return@ensureBluetoothPermissions
+                if (!ctrl.isBluetoothEnabled()) {
+                    startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    return@ensureBluetoothPermissions
+                }
+                ctrl.startProfile()
+                showBondedBluetoothDevicesDialog()
+            }
+        }
+
+        binding.btnBtDiscoverable.setOnClickListener {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                Toast.makeText(this, "Bluetooth HID yêu cầu Android 9+", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            ensureBluetoothPermissions {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return@ensureBluetoothPermissions
+                btHidController?.startProfile()
+                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180)
+                }
+                startActivity(intent)
+                Toast.makeText(
+                    this,
+                    "Trên TV Box: vào Cài đặt → Bluetooth → Ghép đôi với điện thoại này",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        // --- Bluetooth Touchpad Mouse ---
+        binding.touchpadView.listener = object : TouchpadView.Listener {
+            override fun onMove(dx: Int, dy: Int) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    btHidController?.sendMouseMove(dx, dy)
+                }
+            }
+
+            override fun onScroll(wheelDelta: Int) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    btHidController?.sendMouseMove(0, 0, wheel = wheelDelta)
+                }
+            }
+
+            override fun onLeftClick() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    btHidController?.sendMouseClick(rightButton = false)
+                }
+            }
+
+            override fun onRightClick() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    btHidController?.sendMouseClick(rightButton = true)
+                }
+            }
+        }
+
+        binding.btnMouseLeft.setOnClickListener {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                btHidController?.sendMouseClick(rightButton = false)
+            }
+        }
+
+        binding.btnMouseRight.setOnClickListener {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                btHidController?.sendMouseClick(rightButton = true)
+            }
+        }
+
+        // --- Universal D-Pad, Media & Navigation Keys (works in BOTH Wi-Fi & Bluetooth modes!) ---
+        binding.btnDpadUp.setOnClickListener { sendRemoteNavKey(RemoteAction.UP) }
+        binding.btnDpadDown.setOnClickListener { sendRemoteNavKey(RemoteAction.DOWN) }
+        binding.btnDpadLeft.setOnClickListener { sendRemoteNavKey(RemoteAction.LEFT) }
+        binding.btnDpadRight.setOnClickListener { sendRemoteNavKey(RemoteAction.RIGHT) }
+        binding.btnDpadOk.setOnClickListener { sendRemoteNavKey(RemoteAction.OK) }
+        binding.btnKeyBack.setOnClickListener { sendRemoteNavKey(RemoteAction.BACK) }
+        binding.btnKeyHome.setOnClickListener { sendRemoteNavKey(RemoteAction.HOME) }
+        binding.btnKeyMenu.setOnClickListener { sendRemoteNavKey(RemoteAction.MENU) }
+        binding.btnKeyPlayPause.setOnClickListener { sendRemoteNavKey(RemoteAction.PLAY_PAUSE) }
+        binding.btnKeyPower.setOnClickListener { sendRemoteNavKey(RemoteAction.POWER) }
+        binding.btnKeyMute.setOnClickListener { sendRemoteNavKey(RemoteAction.MUTE) }
+        binding.btnKeyVolUp.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_UP) }
+        binding.btnKeyVolDown.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_DOWN) }
+        binding.btnKeyBackspace.setOnClickListener { sendRemoteNavKey(RemoteAction.BACKSPACE) }
+        binding.btnKeyEnter.setOnClickListener { sendRemoteNavKey(RemoteAction.ENTER) }
+
+        // --- Keyboard Text Input ---
+        binding.btnSendRemoteText.setOnClickListener { sendPendingRemoteText() }
+        binding.etRemoteText.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendPendingRemoteText()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun sendRemoteNavKey(action: RemoteAction) {
+        if (useBluetoothRemote) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+            val ctrl = btHidController ?: return
+            if (!ctrl.isConnected()) {
+                Toast.makeText(this, "Chưa kết nối Bluetooth tới TV Box", Toast.LENGTH_SHORT).show()
+                return
+            }
+            when (action) {
+                RemoteAction.UP -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_UP)
+                RemoteAction.DOWN -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_DOWN)
+                RemoteAction.LEFT -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_LEFT)
+                RemoteAction.RIGHT -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_RIGHT)
+                RemoteAction.OK, RemoteAction.ENTER -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_ENTER)
+                RemoteAction.BACK -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_BACK)
+                RemoteAction.HOME -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_HOME)
+                RemoteAction.MENU -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_MENU)
+                RemoteAction.PLAY_PAUSE -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_PLAY_PAUSE)
+                RemoteAction.POWER -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_POWER)
+                RemoteAction.MUTE -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_MUTE)
+                RemoteAction.VOL_UP -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_VOL_UP)
+                RemoteAction.VOL_DOWN -> ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_VOL_DOWN)
+                RemoteAction.BACKSPACE -> ctrl.sendKeyboardKey(BluetoothHidRemoteController.KEY_BACKSPACE)
+            }
+        } else {
+            if (!atvRemoteClient.isConnected()) {
+                Toast.makeText(this, "Chưa kết nối Wi-Fi Android TV Remote", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val code = when (action) {
+                RemoteAction.UP -> AndroidTvRemoteClient.KEYCODE_DPAD_UP
+                RemoteAction.DOWN -> AndroidTvRemoteClient.KEYCODE_DPAD_DOWN
+                RemoteAction.LEFT -> AndroidTvRemoteClient.KEYCODE_DPAD_LEFT
+                RemoteAction.RIGHT -> AndroidTvRemoteClient.KEYCODE_DPAD_RIGHT
+                RemoteAction.OK -> AndroidTvRemoteClient.KEYCODE_DPAD_CENTER
+                RemoteAction.ENTER -> AndroidTvRemoteClient.KEYCODE_ENTER
+                RemoteAction.BACK -> AndroidTvRemoteClient.KEYCODE_BACK
+                RemoteAction.HOME -> AndroidTvRemoteClient.KEYCODE_HOME
+                RemoteAction.MENU -> AndroidTvRemoteClient.KEYCODE_MENU
+                RemoteAction.PLAY_PAUSE -> AndroidTvRemoteClient.KEYCODE_MEDIA_PLAY_PAUSE
+                RemoteAction.POWER -> AndroidTvRemoteClient.KEYCODE_POWER
+                RemoteAction.MUTE -> AndroidTvRemoteClient.KEYCODE_VOLUME_MUTE
+                RemoteAction.VOL_UP -> AndroidTvRemoteClient.KEYCODE_VOLUME_UP
+                RemoteAction.VOL_DOWN -> AndroidTvRemoteClient.KEYCODE_VOLUME_DOWN
+                RemoteAction.BACKSPACE -> AndroidTvRemoteClient.KEYCODE_DEL
+            }
+            atvRemoteClient.sendKey(code)
+        }
+    }
+
+    private fun sendPendingRemoteText() {
+        val text = binding.etRemoteText.text?.toString().orEmpty()
+        if (text.isEmpty()) return
+
+        if (useBluetoothRemote) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val ctrl = btHidController
+                if (ctrl == null || !ctrl.isConnected()) {
+                    Toast.makeText(this, "Chưa kết nối Bluetooth tới TV Box", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                ctrl.sendAsciiText(text)
+                binding.etRemoteText.setText("")
+            }
+        } else {
+            if (!atvRemoteClient.isConnected()) {
+                Toast.makeText(this, "Chưa kết nối Wi-Fi Android TV Remote", Toast.LENGTH_SHORT).show()
+                return
+            }
+            atvRemoteClient.sendText(text)
+            binding.etRemoteText.setText("")
+        }
+    }
+
+    private fun showAtvPairingPinDialog(tvHost: String) {
+        val input = EditText(this).apply {
+            hint = "VD: A3F912"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            filters = arrayOf(InputFilter.LengthFilter(6))
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Nhập mã ghép đôi trên TV ($tvHost)")
+            .setMessage("Nhập đúng 6 ký tự (chữ A-F và số 0-9) đang hiển thị trên màn hình TV Box:")
+            .setView(input)
+            .setPositiveButton("Xác nhận") { _, _ ->
+                atvRemoteClient.finishPairing(input.text?.toString().orEmpty())
+            }
+            .setNegativeButton(R.string.btn_cancel) { _, _ ->
+                atvRemoteClient.disconnect()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun showBondedBluetoothDevicesDialog() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val ctrl = btHidController ?: return
+        val devices = ctrl.getBondedDevices()
+        if (devices.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Chưa có thiết bị Bluetooth đã ghép đôi")
+                .setMessage("Hãy bấm \"Cho phép TV tìm thấy\", sau đó trên TV Box vào Cài đặt → Bluetooth để ghép đôi với điện thoại này.")
+                .setPositiveButton("Mở Cài đặt Bluetooth") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                }
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show()
+            return
+        }
+        val names = devices.map { "${it.name ?: "Thiết bị không tên"} (${it.address})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Chọn TV Box để kết nối Bluetooth HID")
+            .setItems(names) { _, which ->
+                ctrl.connectToDevice(devices[which])
+            }
+            .setNeutralButton("Ngắt kết nối") { _, _ ->
+                ctrl.disconnectHost()
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
+    private fun ensureBluetoothPermissions(onReady: () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            onReady()
+            return
+        }
+        val needed = arrayOf(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_ADVERTISE
+        ).filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isEmpty()) {
+            onReady()
+        } else {
+            pendingBtAction = onReady
+            bluetoothPermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    private fun updateRemoteStatus(connected: Boolean, message: String, isError: Boolean = false) {
+        binding.tvRemoteStatus.text = message
+        val colorRes = when {
+            isError -> R.color.sender_danger_btn
+            connected -> R.color.sender_status_ok
+            else -> R.color.sender_text_secondary
+        }
+        binding.tvRemoteStatus.setTextColor(ContextCompat.getColor(this, colorRes))
+    }
+
+    private fun saveLastRemoteIp(ip: String) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_TV_IP, ip)
+            .apply()
+    }
+
+    private enum class RemoteAction {
+        UP, DOWN, LEFT, RIGHT, OK, ENTER, BACK, HOME, MENU, PLAY_PAUSE, POWER, MUTE, VOL_UP, VOL_DOWN, BACKSPACE
+    }
+
+    companion object {
+        private const val PREFS_NAME = "siconnect_prefs"
+        private const val KEY_LAST_TV_IP = "last_remote_tv_ip"
     }
 }

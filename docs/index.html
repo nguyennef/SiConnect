@@ -211,7 +211,9 @@
       <a
         id="btnTvDownload"
         class="download-btn tv"
-        href="https://github.com/nguyennef/SiConnect/releases/latest/download/tvbox-receiver.apk"
+        href="https://github.com/nguyennef/SiConnect/releases/download/latest/tvbox-receiver.apk"
+        download="tvbox-receiver.apk"
+        type="application/vnd.android.package-archive"
         autofocus
       >
         <span class="btn-title">TẢI APP CHO TV BOX</span>
@@ -222,10 +224,12 @@
       <a
         id="btnPhoneDownload"
         class="download-btn phone"
-        href="https://github.com/nguyennef/SiConnect/releases/latest/download/mobile-sender.apk"
+        href="https://github.com/nguyennef/SiConnect/releases/download/latest/mobile-sender.apk"
+        download="mobile-sender.apk"
+        type="application/vnd.android.package-archive"
       >
         <span class="btn-title">TẢI APP CHO ĐIỆN THOẠI</span>
-        <span class="btn-sub">Bản tiêu chuẩn • Khuyến nghị</span>
+        <span class="btn-sub">Chiếu màn hình + Remote TV (Wi-Fi &amp; Bluetooth)</span>
         <span class="btn-file">mobile-sender.apk</span>
       </a>
     </section>
@@ -249,9 +253,9 @@
     <section class="guide">
       <h2>Hướng dẫn cài đặt nhanh (3 bước)</h2>
       <ol>
-        <li>Trên <strong>Android TV / TV Box</strong>: Mở trình duyệt vào trang này và bấm <strong>TẢI APP CHO TV BOX</strong>, sau đó cài đặt file <code>tvbox-receiver.apk</code>.</li>
-        <li>Trên <strong>Điện thoại Android</strong>: Bấm <strong>TẢI APP CHO ĐIỆN THOẠI</strong> và cài đặt file <code>mobile-sender.apk</code>.</li>
-        <li>Kết nối chung mạng Wi-Fi / LAN, mở <strong>SiConnect TV</strong> rồi dùng điện thoại <strong>Quét mã QR</strong> hoặc nhập <strong>mã 6 số</strong> để trình chiếu ngay lập tức.</li>
+        <li>Trên <strong>Android TV / TV Box</strong>: Mở trình duyệt (hoặc ứng dụng <strong>Downloader by AFTVnews</strong> trên CH Play nếu trình duyệt TV như Cốc Cốc chặn tải APK), nhập <code>nguyennef.github.io/SiConnect</code> và bấm <strong>TẢI APP CHO TV BOX</strong> để cài <code>tvbox-receiver.apk</code>.</li>
+        <li>Trên <strong>Điện thoại Android</strong>: Bấm <strong>TẢI APP CHO ĐIỆN THOẠI</strong> và cài đặt <code>mobile-sender.apk</code> (tích hợp sẵn cả <strong>Trình chiếu màn hình</strong> lẫn <strong>Remote TV Wi-Fi &amp; Chuột/Phím Bluetooth</strong>).</li>
+        <li>Kết nối chung mạng Wi-Fi / LAN để trình chiếu hoặc điều khiển Android TV, hoặc ghép đôi Bluetooth để dùng điện thoại làm chuột &amp; bàn phím cho mọi TV Box.</li>
       </ol>
     </section>
 
@@ -271,7 +275,7 @@
       if (host.endsWith(".github.io")) {
         const owner = host.replace(".github.io", "");
         const repo = pathParts.length > 0 ? pathParts[0] : owner + ".github.io";
-        const baseRelease = "https://github.com/" + owner + "/" + repo + "/releases/latest/download/";
+        const baseRelease = "https://github.com/" + owner + "/" + repo + "/releases/download/latest/";
 
         document.getElementById("btnTvDownload").href = baseRelease + "tvbox-receiver.apk";
         document.getElementById("btnPhoneDownload").href = baseRelease + "mobile-sender.apk";

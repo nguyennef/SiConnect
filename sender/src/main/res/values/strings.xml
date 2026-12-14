@@ -32,4 +32,19 @@
     <string name="notif_casting_title">SiConnect đang trình chiếu</string>
     <string name="notif_casting_body">Đang phát màn hình sang TV • Độ trễ thấp</string>
     <string name="notif_stop_action">Dừng chiếu</string>
+    <string name="tab_cast">Trình chiếu</string>
+    <string name="tab_remote">Remote TV</string>
+    <string name="remote_mode_wifi">Wi-Fi (Android TV)</string>
+    <string name="remote_mode_bt">Bluetooth (Chuột + Phím)</string>
+    <string name="hint_tv_ip">IP TV Box (vd: 192.168.1.10)</string>
+    <string name="btn_discover_tv">Tìm TV</string>
+    <string name="btn_pair_tv">Ghép đôi TV</string>
+    <string name="btn_connect_remote">Kết nối</string>
+    <string name="btn_disconnect_remote">Ngắt</string>
+    <string name="btn_bt_select_device">Chọn TV đã ghép đôi</string>
+    <string name="btn_bt_discoverable">Cho phép TV tìm thấy</string>
+    <string name="remote_status_idle">Chọn TV qua Wi-Fi (ATV) hoặc Bluetooth để điều khiển</string>
+    <string name="hint_remote_text">Gõ chữ / URL gửi lên TV...</string>
+    <string name="btn_send_text">Gửi</string>
+    <string name="touchpad_hint">BÀN DI CHUỘT BLUETOOTH\n1 ngón: Di chuột • Chạm: Click trái • 2 ngón: Click phải / Cuộn</string>
 </resources>
