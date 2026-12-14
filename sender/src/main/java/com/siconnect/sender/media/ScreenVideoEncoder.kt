@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
 import com.siconnect.sender.model.CastConfig
@@ -159,7 +160,7 @@ class ScreenVideoEncoder(
         virtualDisplay = createVirtualDisplay(alignedW, alignedH, dpi, surface)
     }
 
-    private fun createVirtualDisplay(width: Int, height: Int, dpi: Int, surface: Surface): VirtualDisplay {
+    private fun createVirtualDisplay(width: Int, height: Int, dpi: Int, surface: Surface): VirtualDisplay? {
         return mediaProjection.createVirtualDisplay(
             "SiConnect-Display",
             width,
@@ -289,7 +290,7 @@ class ScreenVideoEncoder(
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.maximumWindowMetrics.bounds
-            val rotation = context.display?.rotation ?: wm.defaultDisplay?.rotation ?: 0
+            val rotation = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
             Triple(bounds.width(), bounds.height(), rotation)
         } else {
             val metrics = DisplayMetrics()

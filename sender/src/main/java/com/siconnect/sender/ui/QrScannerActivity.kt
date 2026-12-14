@@ -94,7 +94,7 @@ class QrScannerActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    @OptIn(ExperimentalGetImage::class)
+    @OptIn(markerClass = [ExperimentalGetImage::class])
     private fun processImageProxy(imageProxy: ImageProxy) {
         if (scanned.get()) {
             imageProxy.close()
