@@ -1,0 +1,454 @@
+package com.siconnect.receiver
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.View
+import android.view.WindowManager
+import android.widget.EditText
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.siconnect.receiver.databinding.ActivityMainBinding
+import com.siconnect.receiver.media.AudioPlayer
+import com.siconnect.receiver.media.VideoDecoder
+import com.siconnect.receiver.network.NsdAdvertiser
+import com.siconnect.receiver.network.ReceiverServer
+import com.siconnect.receiver.util.QrCodeGenerator
+import com.siconnect.shared.HandshakeRequest
+import com.siconnect.shared.NetworkUtils
+import com.siconnect.shared.QrPayload
+import com.siconnect.shared.SiConnectConfig
+import com.siconnect.shared.TouchEventPayload
+import kotlin.math.hypot
+
+class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder.Callback {
+
+    private lateinit var binding: ActivityMainBinding
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var videoDecoder: VideoDecoder
+    private lateinit var audioPlayer: AudioPlayer
+    private lateinit var nsdAdvertiser: NsdAdvertiser
+    private lateinit var receiverServer: ReceiverServer
+    private lateinit var connectivityManager: ConnectivityManager
+
+    private var currentPin: String = NetworkUtils.generateSixDigitPin()
+    private var currentIp: String? = null
+    private var isCasting = false
+    private var remoteControlActive = false
+    private var relayActive = false
+    private var relayUrl = SiConnectConfig.DEFAULT_RELAY_URL
+
+    private var lastBackPressMs = 0L
+
+    // Reverse touch/mouse tracking on TV Box
+    private var pointerDownX = 0f
+    private var pointerDownY = 0f
+    private var pointerDownTimeMs = 0L
+
+    private val hideBannerRunnable = Runnable {
+        binding.tvCastBanner.visibility = View.GONE
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            mainHandler.postDelayed({ refreshNetworkAndBroadcast() }, 500)
+        }
+
+        override fun onLost(network: Network) {
+            mainHandler.postDelayed({ refreshNetworkAndBroadcast() }, 500)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        enterImmersiveMode()
+
+        binding.tvDeviceName.text = "${Build.MANUFACTURER} ${Build.MODEL}"
+
+        videoDecoder = VideoDecoder { width, height ->
+            runOnUiThread {
+                binding.castSurfaceView.setVideoSize(width, height)
+            }
+        }
+        audioPlayer = AudioPlayer()
+        nsdAdvertiser = NsdAdvertiser(this) { _, status ->
+            runOnUiThread { binding.tvMdnsStatus.text = status }
+        }
+        receiverServer = ReceiverServer(SiConnectConfig.DEFAULT_TCP_PORT, this)
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+        binding.castSurfaceView.holder.addCallback(this)
+        setupStandbyButtons()
+        setupReversePointerInput()
+        setupBackNavigation()
+
+        updatePinDisplay()
+        receiverServer.startLanServer(currentPin)
+        refreshNetworkAndBroadcast()
+        registerNetworkMonitor()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enterImmersiveMode()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
+        unregisterNetworkMonitor()
+        nsdAdvertiser.stopAdvertising()
+        receiverServer.stopAll()
+        audioPlayer.stop()
+        videoDecoder.release()
+    }
+
+    private fun setupStandbyButtons() {
+        binding.btnRefreshPin.setOnClickListener {
+            currentPin = NetworkUtils.generateSixDigitPin()
+            updatePinDisplay()
+            receiverServer.updatePin(currentPin)
+            refreshNetworkAndBroadcast()
+        }
+
+        binding.btnToggleRelay.setOnClickListener {
+            if (relayActive) {
+                relayActive = false
+                receiverServer.disableRelay()
+                binding.btnToggleRelay.text = getString(R.string.btn_relay_off)
+                binding.tvRelayStatus.visibility = View.GONE
+            } else {
+                showRelayDialog()
+            }
+        }
+    }
+
+    private fun showRelayDialog() {
+        val input = EditText(this).apply {
+            setText(relayUrl)
+            hint = getString(R.string.relay_dialog_hint)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.relay_dialog_title)
+            .setView(input)
+            .setPositiveButton("Kết nối") { _, _ ->
+                relayUrl = input.text.toString().trim().ifEmpty { SiConnectConfig.DEFAULT_RELAY_URL }
+                relayActive = true
+                binding.btnToggleRelay.text = getString(R.string.btn_relay_on)
+                binding.tvRelayStatus.visibility = View.VISIBLE
+                receiverServer.enableRelay(relayUrl)
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupReversePointerInput() {
+        binding.castSurfaceView.setOnTouchListener { _, event ->
+            if (!isCasting || !remoteControlActive) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pointerDownX = event.x
+                    pointerDownY = event.y
+                    pointerDownTimeMs = System.currentTimeMillis()
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val startNorm = binding.castSurfaceView.toNormalizedCoordinates(pointerDownX, pointerDownY)
+                        ?: return@setOnTouchListener false
+                    val endNorm = binding.castSurfaceView.toNormalizedCoordinates(event.x, event.y)
+                        ?: return@setOnTouchListener false
+                    val distance = hypot(event.x - pointerDownX, event.y - pointerDownY)
+                    val duration = (System.currentTimeMillis() - pointerDownTimeMs).toInt().coerceIn(30, 1200)
+
+                    val payload = if (distance < 18f) {
+                        TouchEventPayload(
+                            action = TouchEventPayload.ACTION_TAP,
+                            startX = endNorm.first,
+                            startY = endNorm.second,
+                            durationMs = duration.coerceAtMost(120)
+                        )
+                    } else {
+                        TouchEventPayload(
+                            action = TouchEventPayload.ACTION_SWIPE,
+                            startX = startNorm.first,
+                            startY = startNorm.second,
+                            endX = endNorm.first,
+                            endY = endNorm.second,
+                            durationMs = duration.coerceAtLeast(80)
+                        )
+                    }
+                    receiverServer.sendTouchEvent(payload)
+                    true
+                }
+                else -> true
+            }
+        }
+
+        binding.castSurfaceView.setOnGenericMotionListener { _, event ->
+            if (!isCasting || !remoteControlActive) return@setOnGenericMotionListener false
+            if (event.action == MotionEvent.ACTION_SCROLL &&
+                event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
+            ) {
+                val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                if (vScroll != 0f) {
+                    val norm = binding.castSurfaceView.toNormalizedCoordinates(event.x, event.y)
+                        ?: (0.5f to 0.5f)
+                    receiverServer.sendTouchEvent(
+                        TouchEventPayload(
+                            action = TouchEventPayload.ACTION_SCROLL,
+                            startX = norm.first,
+                            startY = norm.second,
+                            scrollDeltaY = vScroll,
+                            durationMs = 180
+                        )
+                    )
+                    return@setOnGenericMotionListener true
+                }
+            }
+            false
+        }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isCasting) {
+                    handleDoubleBackDuringCast()
+                } else {
+                    finish()
+                }
+            }
+        })
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (isCasting && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE)) {
+            handleDoubleBackDuringCast()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun handleDoubleBackDuringCast() {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressMs <= DOUBLE_BACK_WINDOW_MS) {
+            lastBackPressMs = 0L
+            receiverServer.disconnectActiveSession("Người dùng đã ngắt phiên bằng remote TV")
+            exitCastingUi()
+        } else {
+            lastBackPressMs = now
+            showCastBanner(getString(R.string.press_back_again), 2_200L)
+        }
+    }
+
+    private fun updatePinDisplay() {
+        binding.tvPinCode.text = NetworkUtils.formatPinForDisplay(currentPin)
+        updateQrCode()
+    }
+
+    private fun refreshNetworkAndBroadcast() {
+        val ip = NetworkUtils.getLocalIpv4Address()
+        currentIp = ip
+
+        if (ip != null) {
+            binding.tvNetworkStatus.text = getString(R.string.status_ready, ip, SiConnectConfig.DEFAULT_TCP_PORT)
+            setStatusDotColor(R.color.tv_status_ready)
+            updateQrCode()
+            nsdAdvertiser.startAdvertising(currentPin, SiConnectConfig.DEFAULT_TCP_PORT)
+        } else {
+            binding.tvNetworkStatus.text = getString(R.string.status_no_network)
+            binding.tvMdnsStatus.text = getString(R.string.status_mdns_waiting)
+            setStatusDotColor(R.color.tv_status_warn)
+            nsdAdvertiser.stopAdvertising()
+            binding.ivQrCode.setImageBitmap(null)
+        }
+    }
+
+    private fun updateQrCode() {
+        val ip = currentIp ?: return
+        val json = QrPayload(ip = ip, port = SiConnectConfig.DEFAULT_TCP_PORT, pin = currentPin).toJson()
+        val bitmap = QrCodeGenerator.generate(json, sizePx = 560)
+        binding.ivQrCode.setImageBitmap(bitmap)
+    }
+
+    private fun setStatusDotColor(colorRes: Int) {
+        val bg = binding.statusDot.background
+        if (bg is GradientDrawable) {
+            bg.setColor(ContextCompat.getColor(this, colorRes))
+        }
+    }
+
+    private fun registerNetworkMonitor() {
+        try {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        try {
+            connectivityManager.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun enterCastingUi(request: HandshakeRequest) {
+        isCasting = true
+        remoteControlActive = request.remoteControlEnabled
+        lastBackPressMs = 0L
+
+        binding.standbyContainer.visibility = View.GONE
+        binding.castContainer.visibility = View.VISIBLE
+
+        if (request.videoEnabled) {
+            binding.castSurfaceView.visibility = View.VISIBLE
+            binding.audioOnlyOverlay.visibility = View.GONE
+            binding.castSurfaceView.setVideoSize(request.videoWidth, request.videoHeight)
+            videoDecoder.configureFormat(request.videoWidth, request.videoHeight)
+        } else {
+            binding.castSurfaceView.visibility = View.GONE
+            binding.audioOnlyOverlay.visibility = View.VISIBLE
+            binding.tvAudioOnlySender.text = getString(R.string.audio_only_casting, request.deviceName)
+        }
+
+        if (request.audioEnabled) {
+            audioPlayer.start(request.audioSampleRate, request.audioChannels)
+        } else {
+            audioPlayer.stop()
+        }
+
+        enterImmersiveMode()
+        val hintText = if (request.remoteControlEnabled) {
+            getString(R.string.remote_hint)
+        } else {
+            "Đang trình chiếu từ ${request.deviceName} • Nhấn Back x2 để thoát"
+        }
+        showCastBanner(hintText, 3_500L)
+    }
+
+    private fun exitCastingUi() {
+        isCasting = false
+        remoteControlActive = false
+        audioPlayer.stop()
+        videoDecoder.release()
+
+        binding.castContainer.visibility = View.GONE
+        binding.standbyContainer.visibility = View.VISIBLE
+        binding.tvCastBanner.visibility = View.GONE
+        enterImmersiveMode()
+    }
+
+    private fun showCastBanner(message: String, durationMs: Long) {
+        mainHandler.removeCallbacks(hideBannerRunnable)
+        binding.tvCastBanner.text = message
+        binding.tvCastBanner.visibility = View.VISIBLE
+        mainHandler.postDelayed(hideBannerRunnable, durationMs)
+    }
+
+    private fun enterImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, binding.root)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    // --- SurfaceHolder.Callback ---
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        videoDecoder.attachSurface(holder.surface)
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        videoDecoder.attachSurface(holder.surface)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        videoDecoder.detachSurface()
+    }
+
+    // --- ReceiverServer.Listener ---
+
+    override fun onServerListening(port: Int) {
+        runOnUiThread {
+            if (currentIp != null) {
+                binding.tvNetworkStatus.text = getString(R.string.status_ready, currentIp, port)
+                setStatusDotColor(R.color.tv_status_ready)
+            }
+        }
+    }
+
+    override fun onServerError(message: String) {
+        runOnUiThread {
+            binding.tvNetworkStatus.text = message
+            setStatusDotColor(R.color.tv_status_error)
+        }
+    }
+
+    override fun onRelayStateChanged(connected: Boolean, statusText: String) {
+        runOnUiThread {
+            if (statusText.isBlank()) {
+                binding.tvRelayStatus.visibility = View.GONE
+            } else {
+                binding.tvRelayStatus.visibility = View.VISIBLE
+                binding.tvRelayStatus.text = statusText
+            }
+        }
+    }
+
+    override fun onSessionStarted(request: HandshakeRequest) {
+        runOnUiThread { enterCastingUi(request) }
+    }
+
+    override fun onVideoFormatChanged(width: Int, height: Int, rotation: Int) {
+        videoDecoder.configureFormat(width, height)
+        runOnUiThread {
+            binding.castSurfaceView.setVideoSize(width, height)
+        }
+    }
+
+    override fun onVideoConfig(csdBytes: ByteArray, timestampUs: Long) {
+        videoDecoder.submitVideoConfig(csdBytes, timestampUs)
+    }
+
+    override fun onVideoFrame(frameBytes: ByteArray, timestampUs: Long) {
+        videoDecoder.submitVideoFrame(frameBytes, timestampUs)
+    }
+
+    override fun onAudioFrame(pcmBytes: ByteArray, timestampUs: Long) {
+        audioPlayer.writePcm(pcmBytes)
+    }
+
+    override fun onSessionEnded(reason: String) {
+        runOnUiThread {
+            if (isCasting) {
+                exitCastingUi()
+            }
+        }
+    }
+
+    companion object {
+        private const val DOUBLE_BACK_WINDOW_MS = 2_000L
+    }
+}

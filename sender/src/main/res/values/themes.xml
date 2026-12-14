@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SiConnectSender" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/sender_bg</item>
+        <item name="colorPrimary">@color/sender_accent</item>
+        <item name="colorOnPrimary">#04121D</item>
+        <item name="android:statusBarColor">@color/sender_bg</item>
+        <item name="android:navigationBarColor">@color/sender_bg</item>
+    </style>
+</resources>

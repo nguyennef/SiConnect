@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SiConnect — Tải App Trình Chiếu Không Dây Độ Trễ Siêu Thấp</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #111827;
+      --border: #243247;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --tv-btn: #0284c7;
+      --tv-btn-hover: #0ea5e9;
+      --phone-btn: #16a34a;
+      --phone-btn-hover: #22c55e;
+      --focus-ring: #38bdf8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #0f1b33 0%, var(--bg) 60%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 20px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 920px;
+      text-align: center;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 8px 18px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #7dd3fc;
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      margin-bottom: 18px;
+    }
+
+    h1 {
+      font-size: clamp(2.4rem, 6vw, 4rem);
+      font-weight: 900;
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+    }
+
+    .subtitle {
+      margin-top: 14px;
+      font-size: clamp(1.1rem, 2.4vw, 1.45rem);
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .actions {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 24px;
+      margin-top: 40px;
+    }
+
+    .download-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 150px;
+      padding: 28px 24px;
+      border-radius: 22px;
+      text-decoration: none;
+      color: #ffffff;
+      border: 3px solid transparent;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+    }
+
+    .download-btn.tv {
+      background: linear-gradient(135deg, var(--tv-btn), #0369a1);
+      box-shadow: 0 14px 35px rgba(2, 132, 199, 0.35);
+    }
+
+    .download-btn.phone {
+      background: linear-gradient(135deg, var(--phone-btn), #15803d);
+      box-shadow: 0 14px 35px rgba(22, 163, 74, 0.32);
+    }
+
+    .download-btn:hover,
+    .download-btn:focus-visible {
+      transform: translateY(-3px) scale(1.02);
+      border-color: var(--focus-ring);
+      outline: none;
+      box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.35);
+    }
+
+    .btn-title {
+      font-size: clamp(1.45rem, 3vw, 1.9rem);
+      font-weight: 900;
+      letter-spacing: 0.02em;
+    }
+
+    .btn-file {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 1rem;
+      background: rgba(0, 0, 0, 0.28);
+      padding: 6px 14px;
+      border-radius: 10px;
+      color: #e2e8f0;
+    }
+
+    .guide {
+      margin-top: 42px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px 28px;
+      text-align: left;
+    }
+
+    .guide h2 {
+      font-size: 1.25rem;
+      color: #7dd3fc;
+      margin-bottom: 12px;
+    }
+
+    .guide ol {
+      padding-left: 22px;
+      color: #cbd5e1;
+      font-size: 1.08rem;
+      line-height: 1.75;
+    }
+
+    .footer {
+      margin-top: 24px;
+      font-size: 0.95rem;
+      color: var(--muted);
+    }
+
+    .footer a {
+      color: #7dd3fc;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <div class="badge">ANDROID NATIVE • ZERO-LATENCY LAN CASTING</div>
+    <h1>SiConnect</h1>
+    <p class="subtitle">
+      Trình chiếu màn hình từ điện thoại Android sang Android TV / TV Box<br />
+      Tải trực tiếp APK không cần đăng nhập tài khoản.
+    </p>
+
+    <section class="actions">
+      <a
+        id="btnTvDownload"
+        class="download-btn tv"
+        href="https://github.com/nguyennef/SiConnect/releases/latest/download/tvbox-receiver.apk"
+        autofocus
+      >
+        <span class="btn-title">TẢI APP CHO TV BOX</span>
+        <span class="btn-file">tvbox-receiver.apk</span>
+      </a>
+
+      <a
+        id="btnPhoneDownload"
+        class="download-btn phone"
+        href="https://github.com/nguyennef/SiConnect/releases/latest/download/mobile-sender.apk"
+      >
+        <span class="btn-title">TẢI APP CHO ĐIỆN THOẠI</span>
+        <span class="btn-file">mobile-sender.apk</span>
+      </a>
+    </section>
+
+    <section class="guide">
+      <h2>Hướng dẫn cài đặt nhanh (3 bước)</h2>
+      <ol>
+        <li>Trên <strong>Android TV / TV Box</strong>: Mở trình duyệt vào trang này và bấm <strong>TẢI APP CHO TV BOX</strong>, sau đó cài đặt file <code>tvbox-receiver.apk</code>.</li>
+        <li>Trên <strong>Điện thoại Android</strong>: Bấm <strong>TẢI APP CHO ĐIỆN THOẠI</strong> và cài đặt file <code>mobile-sender.apk</code>.</li>
+        <li>Kết nối chung mạng Wi-Fi / LAN, mở <strong>SiConnect TV</strong> rồi dùng điện thoại <strong>Quét mã QR</strong> hoặc nhập <strong>mã 6 số</strong> để trình chiếu ngay lập tức.</li>
+      </ol>
+    </section>
+
+    <p class="footer">
+      Mã nguồn mở • Phát hành tự động qua GitHub Releases •
+      <a id="repoReleasesLink" href="https://github.com/nguyennef/SiConnect/releases">Xem tất cả phiên bản</a>
+    </p>
+  </main>
+
+  <script>
+    (function () {
+      // Automatically resolves direct GitHub Releases APK links when hosted on GitHub Pages:
+      // https://<owner>.github.io/<repo>/ -> https://github.com/<owner>/<repo>/releases/latest/download/<apk>
+      const host = window.location.hostname;
+      const pathParts = window.location.pathname.split("/").filter(Boolean);
+
+      if (host.endsWith(".github.io")) {
+        const owner = host.replace(".github.io", "");
+        const repo = pathParts.length > 0 ? pathParts[0] : owner + ".github.io";
+        const baseRelease = "https://github.com/" + owner + "/" + repo + "/releases/latest/download/";
+
+        document.getElementById("btnTvDownload").href = baseRelease + "tvbox-receiver.apk";
+        document.getElementById("btnPhoneDownload").href = baseRelease + "mobile-sender.apk";
+        document.getElementById("repoReleasesLink").href =
+          "https://github.com/" + owner + "/" + repo + "/releases";
+      }
+    })();
+  </script>
+</body>
+</html>

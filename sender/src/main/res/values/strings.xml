@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SiConnect</string>
+    <string name="sender_subtitle">Trình chiếu màn hình độ trễ siêu thấp sang TV</string>
+    <string name="section_connect">KẾT NỐI TV BOX</string>
+    <string name="btn_scan_qr">Quét mã QR trên TV</string>
+    <string name="hint_pin">Nhập mã 6 số trên TV</string>
+    <string name="btn_resolve_pin">Kết nối</string>
+    <string name="section_options">CẤU HÌNH TRÌNH CHIẾU</string>
+    <string name="label_network_mode">Chế độ mạng</string>
+    <string name="mode_lan">LAN (Tốc độ tối đa)</string>
+    <string name="mode_internet">Internet (Relay)</string>
+    <string name="mode_lan_desc">Kết nối trực tiếp LAN • 8 Mbps • 60 FPS • Độ trễ &lt; 50ms</string>
+    <string name="mode_internet_desc">Qua máy chủ Relay/WebSocket • 3.5 Mbps • 30 FPS chống giật</string>
+    <string name="hint_relay_url">Địa chỉ Relay / WebSocket Server</string>
+    <string name="label_video">Truyền Hình ảnh (Video)</string>
+    <string name="desc_video">Mã hóa phần cứng H.264 độ trễ bằng 0</string>
+    <string name="label_audio">Truyền Âm thanh (Audio)</string>
+    <string name="desc_audio">Thu âm nội bộ (Android 10+), mặc định tắt để tránh hú mic</string>
+    <string name="label_remote">Tương tác ngược từ TV (Remote Control)</string>
+    <string name="desc_remote">Cho phép dùng chuột trên TV Box để chạm, vuốt và cuộn điện thoại</string>
+    <string name="btn_start_cast">BẮT ĐẦU TRÌNH CHIẾU</string>
+    <string name="btn_stop_cast">DỪNG TRÌNH CHIẾU</string>
+    <string name="qr_scan_instruction">Đưa khung hình vào mã QR trên màn hình TV</string>
+    <string name="btn_cancel">Hủy</string>
+    <string name="accessibility_service_label">SiConnect Remote Control</string>
+    <string name="accessibility_service_description">Cho phép chuột từ Android TV Box điều khiển chạm, vuốt và cuộn trên điện thoại khi bạn bật tính năng Tương tác ngược.</string>
+    <string name="accessibility_dialog_title">Bật quyền Trợ năng để điều khiển từ TV</string>
+    <string name="accessibility_dialog_message">Để dùng chuột trên TV Box chạm và vuốt điện thoại, hãy bật dịch vụ \"SiConnect Remote Control\" trong trang Cài đặt Trợ năng (Accessibility) của Android.</string>
+    <string name="accessibility_dialog_open">Mở Cài đặt Trợ năng</string>
+    <string name="notif_channel_name">Trình chiếu màn hình SiConnect</string>
+    <string name="notif_casting_title">SiConnect đang trình chiếu</string>
+    <string name="notif_casting_body">Đang phát màn hình sang TV • Độ trễ thấp</string>
+    <string name="notif_stop_action">Dừng chiếu</string>
+</resources>

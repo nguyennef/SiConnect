@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SiConnect TV</string>
+    <string name="standby_title">SiConnect TV</string>
+    <string name="standby_subtitle">Trình chiếu màn hình không dây độ trễ siêu thấp</string>
+    <string name="qr_label">QUÉT MÃ QR BẰNG ĐIỆN THOẠI</string>
+    <string name="pin_label">HOẶC NHẬP MÃ KẾT NỐI 6 SỐ</string>
+    <string name="btn_refresh_pin">Đổi mã PIN mới</string>
+    <string name="btn_relay_off">Chế độ Internet: TẮT</string>
+    <string name="btn_relay_on">Chế độ Internet: BẬT</string>
+    <string name="status_ready">Sẵn sàng kết nối • LAN IP: %1$s:%2$d</string>
+    <string name="status_no_network">Chưa có kết nối Wi-Fi / LAN — Đang chờ mạng...</string>
+    <string name="status_mdns_active">Đang phát sóng mDNS (_lowlatencycast._tcp)</string>
+    <string name="status_mdns_waiting">Đang khởi tạo phát sóng LAN...</string>
+    <string name="press_back_again">Nhấn nút Back lần nữa để ngắt trình chiếu</string>
+    <string name="audio_only_casting">Đang phát âm thanh từ %1$s</string>
+    <string name="remote_hint">Chuột TV: Click / Kéo / Cuộn để điều khiển điện thoại • Back x2 để thoát</string>
+    <string name="relay_dialog_title">Máy chủ Internet Relay (WebSocket)</string>
+    <string name="relay_dialog_hint">wss://relay.siconnect.dev/ws</string>
+</resources>
