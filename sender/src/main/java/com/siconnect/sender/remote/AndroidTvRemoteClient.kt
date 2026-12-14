@@ -132,7 +132,7 @@ class AndroidTvRemoteClient(
     }
 
     private fun tryStartPairingV2(host: String): PairStartResult {
-        return try {
+        try {
             val sslContext = AndroidTvCertManager.createSslContext(appContext)
             val sock = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
                 connect(InetSocketAddress(host, PAIRING_PORT), CONNECT_TIMEOUT_MS)
@@ -238,7 +238,7 @@ class AndroidTvRemoteClient(
             }
         } catch (e: Exception) {
             Log.w(TAG, "v2 pairing exception: ${e.message}")
-            PairStartResult.Error("Không thể kết nối cổng ghép đôi ($host:6467): ${e.message}")
+            return PairStartResult.Error("Không thể kết nối cổng ghép đôi ($host:6467): ${e.message}")
         }
     }
 
@@ -247,7 +247,7 @@ class AndroidTvRemoteClient(
      * 4-byte Big-Endian length prefix, OuterMessage { protocol_version=1, status=200, type=3, payload=4 }.
      */
     private fun tryStartPairingV1(host: String): PairStartResult {
-        return try {
+        try {
             val sslContext = AndroidTvCertManager.createSslContext(appContext)
             val sock = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
                 connect(InetSocketAddress(host, PAIRING_PORT), CONNECT_TIMEOUT_MS)
@@ -334,7 +334,7 @@ class AndroidTvRemoteClient(
             }
         } catch (e: Exception) {
             Log.w(TAG, "v1 pairing exception", e)
-            PairStartResult.Error("Ghép đôi Wi-Fi v1 thất bại ($host:6467): ${e.message}. Hãy dùng tab Bluetooth (Chuột)!")
+            return PairStartResult.Error("Ghép đôi Wi-Fi v1 thất bại ($host:6467): ${e.message}. Hãy dùng tab Bluetooth (Chuột)!")
         }
     }
 
