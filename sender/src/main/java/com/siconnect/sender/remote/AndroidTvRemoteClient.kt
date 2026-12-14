@@ -241,7 +241,7 @@ class AndroidTvRemoteClient(
         listener.onStatusChanged(false, "Đang kết nối Android TV Remote tới $host...")
 
         try {
-            val sslContext = AndroidTvCertManager.createSslContext()
+            val sslContext = AndroidTvCertManager.createSslContext(appContext)
             val sock = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
                 connect(InetSocketAddress(host, REMOTE_PORT), CONNECT_TIMEOUT_MS)
                 soTimeout = REMOTE_READ_TIMEOUT_MS
