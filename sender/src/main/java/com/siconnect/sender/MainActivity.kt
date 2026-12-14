@@ -511,6 +511,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (!useBluetoothRemote) {
                         updateRemoteStatus(connected, message)
+                        if (connected) setRemoteDrawerExpanded(false)
                     }
                     binding.btnConnectAtv.setText(
                         if (connected) R.string.btn_disconnect_remote else R.string.btn_connect_remote
@@ -518,8 +519,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            override fun onPairingCodeRequested(tvHost: String) {
-                runOnUiThread { showAtvPairingPinDialog(tvHost) }
+            override fun onPairingCodeRequested(tvHost: String, pinLength: Int) {
+                runOnUiThread { showAtvPairingPinDialog(tvHost, pinLength) }
             }
 
             override fun onPairingCompleted(tvHost: String) {
@@ -554,6 +555,7 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             if (useBluetoothRemote) {
                                 updateRemoteStatus(connected, statusText)
+                                if (connected) setRemoteDrawerExpanded(false)
                             }
                         }
                     }
@@ -566,6 +568,7 @@ class MainActivity : AppCompatActivity() {
         binding.toggleMainTab.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             val showRemote = checkedId == R.id.btnTabRemote
+            binding.tvSenderSubtitle.visibility = if (showRemote) View.GONE else View.VISIBLE
             binding.castSection.visibility = if (showRemote) View.GONE else View.VISIBLE
             binding.remoteSection.visibility = if (showRemote) View.VISIBLE else View.GONE
 
@@ -575,8 +578,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setRemoteDrawerExpanded(expanded: Boolean) {
+        binding.remoteConnectDrawer.visibility = if (expanded) View.VISIBLE else View.GONE
+        binding.btnToggleRemoteConnect.text = if (expanded) "Thu gọn ▴" else "Đổi TV ▾"
+    }
+
     @SuppressLint("MissingPermission")
     private fun setupRemoteTvSection() {
+        binding.btnToggleRemoteConnect.setOnClickListener {
+            val isExpanded = binding.remoteConnectDrawer.visibility == View.VISIBLE
+            setRemoteDrawerExpanded(!isExpanded)
+        }
+
         binding.toggleRemoteTransport.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             useBluetoothRemote = checkedId == R.id.btnRemoteBluetooth
@@ -756,7 +769,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnKeyVolUp.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_UP) }
         binding.btnKeyVolDown.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_DOWN) }
         binding.btnKeyBackspace.setOnClickListener { sendRemoteNavKey(RemoteAction.BACKSPACE) }
-        binding.btnKeyEnter.setOnClickListener { sendRemoteNavKey(RemoteAction.ENTER) }
 
         // --- Keyboard Text Input ---
         binding.btnSendRemoteText.setOnClickListener { sendPendingRemoteText() }
@@ -844,16 +856,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showAtvPairingPinDialog(tvHost: String) {
+    private fun showAtvPairingPinDialog(tvHost: String, pinLength: Int) {
+        val sample = if (pinLength == 4) "A3F9" else "A3F912"
         val input = EditText(this).apply {
-            hint = "VD: A3F912"
+            hint = "VD: $sample"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            filters = arrayOf(InputFilter.LengthFilter(6))
+            filters = arrayOf(InputFilter.LengthFilter(pinLength))
             setSingleLine(true)
         }
         AlertDialog.Builder(this)
             .setTitle("Nhập mã ghép đôi trên TV ($tvHost)")
-            .setMessage("Nhập đúng 6 ký tự (chữ A-F và số 0-9) đang hiển thị trên màn hình TV Box:")
+            .setMessage("Nhập đúng $pinLength ký tự (chữ A-F và số 0-9) đang hiển thị trên màn hình TV Box:")
             .setView(input)
             .setPositiveButton("Xác nhận") { _, _ ->
                 atvRemoteClient.finishPairing(input.text?.toString().orEmpty())

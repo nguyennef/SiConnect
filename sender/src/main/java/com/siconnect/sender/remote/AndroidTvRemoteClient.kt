@@ -8,40 +8,52 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.EOFException
 import java.io.IOException
+import java.io.InputStream
+import java.io.PushbackInputStream
 import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
 
 /**
- * Pure-Kotlin Android TV Remote Protocol v2 client:
- * - TLS Pairing handshake on TCP port 6467 (6-character hex code displayed on TV)
- * - TLS Remote Control session on TCP port 6466 (D-Pad, Home, Back, Volume, Power, Media, Text/IME)
+ * Pure-Kotlin Android TV Remote client supporting BOTH:
+ * - Android TV Remote Protocol v2 (modern Google TV / Android TV 11+, varint framing, 6-char hex PIN)
+ * - Android TV Remote Protocol v1 (legacy Android TV / custom ATV ROMs like TV360, 4-byte Polo framing, 4-char hex PIN)
  */
 class AndroidTvRemoteClient(
     context: Context,
     private val listener: Listener
 ) {
-    private val appContext = context.applicationContext
     interface Listener {
         fun onStatusChanged(connected: Boolean, message: String)
-        fun onPairingCodeRequested(tvHost: String)
+        fun onPairingCodeRequested(tvHost: String, pinLength: Int)
         fun onPairingCompleted(tvHost: String)
         fun onError(message: String)
     }
 
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("siconnect_atv_proto", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Any()
 
     @Volatile
     private var pairingSocket: SSLSocket? = null
+    @Volatile
+    private var pairingProtocolVersion: Int = 2
+    @Volatile
+    private var pairingPinLength: Int = 6
 
     @Volatile
     private var remoteSocket: SSLSocket? = null
-
+    @Volatile
+    private var remoteProtocolVersion: Int = 2
     @Volatile
     private var connectedHost: String? = null
 
@@ -49,11 +61,14 @@ class AndroidTvRemoteClient(
     private val activeFeatures = AtomicInteger(DEFAULT_FEATURES)
     private val imeCounter = AtomicInteger(0)
     private val imeFieldCounter = AtomicInteger(0)
+    private val v1KeyCounter = AtomicLong(1L)
 
     fun isConnected(): Boolean = remoteConnected.get() && remoteSocket?.isClosed == false
 
     /**
-     * Step 1 of pairing: connect to TV port 6467 so the TV displays a 6-character hex PIN.
+     * Step 1 of pairing on TCP port 6467.
+     * Automatically tries v2 (varint framing) first; if the TV responds with a 4-byte Big-Endian
+     * length prefix (leading 0x00 byte) or rejects v2, automatically falls back to Polo v1!
      */
     fun startPairing(host: String) {
         val cleanHost = host.trim()
@@ -67,115 +82,270 @@ class AndroidTvRemoteClient(
             closePairingSocket()
             listener.onStatusChanged(false, "Đang gửi yêu cầu ghép đôi tới $cleanHost...")
 
-            try {
-                val sslContext = AndroidTvCertManager.createSslContext(appContext)
-                val sock = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
-                    connect(InetSocketAddress(cleanHost, PAIRING_PORT), CONNECT_TIMEOUT_MS)
-                    soTimeout = PAIRING_READ_TIMEOUT_MS
-                    tcpNoDelay = true
-                    startHandshake()
+            val v2Outcome = tryStartPairingV2(cleanHost)
+            when (v2Outcome) {
+                is PairStartResult.Ready -> {
+                    pairingProtocolVersion = 2
+                    pairingPinLength = v2Outcome.pinLength
+                    connectedHost = cleanHost
+                    saveProtocolVersion(cleanHost, 2)
+                    listener.onStatusChanged(false, "TV đang hiện mã ghép đôi ${v2Outcome.pinLength} ký tự (v2)")
+                    listener.onPairingCodeRequested(cleanHost, v2Outcome.pinLength)
+                    return@launch
                 }
-                pairingSocket = sock
-                val input = sock.inputStream
-                val output = sock.outputStream
-
-                // 1. Send PairingRequest (field 10)
-                val reqBytes = MiniProtobuf.Writer().apply {
-                    writeIntField(1, 2) // protocol_version = 2
-                    writeIntField(2, STATUS_OK)
-                    writeMessageField(10) {
-                        writeStringField(1, "atvremote") // service_name
-                        writeStringField(2, "SiConnect") // clean ASCII client_name
-                    }
-                }.toByteArray()
-                MiniProtobuf.writeDelimited(output, reqBytes)
-
-                // Loop through PairingRequestAck(11) -> Options(20) -> ConfigurationAck(31)
-                var readyForPin = false
-                var lastStep = "PairingRequest"
-                while (!readyForPin) {
-                    val raw = MiniProtobuf.readDelimited(input)
-                        ?: throw IOException("TV đã đóng kết nối ở bước $lastStep")
-                    val fields = MiniProtobuf.parseFields(raw)
-                    val tvProto = fields.firstOrNull { it.number == 1 }?.asInt() ?: -1
-                    val status = fields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
-                    if (status != STATUS_OK) {
-                        throw IOException(
-                            "TV từ chối ở bước $lastStep (mã $status, proto=$tvProto). " +
-                                "Thử vào Cài đặt TV → Ứng dụng hệ thống → Android TV Remote Service → Xóa dữ liệu, hoặc dùng tab Bluetooth (Chuột)."
-                        )
-                    }
-
-                    when {
-                        fields.any { it.number == 11 } -> {
-                            lastStep = "Options"
-                            // PairingRequestAck -> send Options (field 20)
-                            val optBytes = MiniProtobuf.Writer().apply {
-                                writeIntField(1, 2)
-                                writeIntField(2, STATUS_OK)
-                                writeMessageField(20) {
-                                    writeMessageField(1) { // input_encodings
-                                        writeIntField(1, ENCODING_HEXADECIMAL)
-                                        writeIntField(2, 6)
-                                    }
-                                    writeIntField(3, ROLE_INPUT) // preferred_role
-                                }
-                            }.toByteArray()
-                            MiniProtobuf.writeDelimited(output, optBytes)
+                is PairStartResult.FallbackToV1 -> {
+                    Log.i(TAG, "TV uses 4-byte Polo v1 framing (${v2Outcome.reason}), retrying with Polo v1...")
+                    closePairingSocket()
+                    listener.onStatusChanged(false, "Đang thử ghép đôi chế độ Android TV v1 tới $cleanHost...")
+                    val v1Outcome = tryStartPairingV1(cleanHost)
+                    when (v1Outcome) {
+                        is PairStartResult.Ready -> {
+                            pairingProtocolVersion = 1
+                            pairingPinLength = v1Outcome.pinLength
+                            connectedHost = cleanHost
+                            saveProtocolVersion(cleanHost, 1)
+                            listener.onStatusChanged(false, "TV đang hiện mã ghép đôi ${v1Outcome.pinLength} ký tự (v1)")
+                            listener.onPairingCodeRequested(cleanHost, v1Outcome.pinLength)
                         }
-                        fields.any { it.number == 20 } -> {
-                            lastStep = "Configuration"
-                            // Respect TV's advertised encoding if present, defaulting to HEX / 6
-                            var encType = ENCODING_HEXADECIMAL
-                            var symLen = 6
-                            fields.firstOrNull { it.number == 20 }?.let { optField ->
-                                val optSub = MiniProtobuf.parseFields(optField.bytes)
-                                val outEnc = optSub.firstOrNull { it.number == 2 } ?: optSub.firstOrNull { it.number == 1 }
-                                if (outEnc != null) {
-                                    val encSub = MiniProtobuf.parseFields(outEnc.bytes)
-                                    encSub.firstOrNull { it.number == 1 }?.asInt()?.let { if (it > 0) encType = it }
-                                    encSub.firstOrNull { it.number == 2 }?.asInt()?.let { if (it in 4..8) symLen = it }
-                                }
-                            }
-                            // Options -> send Configuration (field 30)
-                            val cfgBytes = MiniProtobuf.Writer().apply {
-                                writeIntField(1, 2)
-                                writeIntField(2, STATUS_OK)
-                                writeMessageField(30) {
-                                    writeMessageField(1) { // encoding
-                                        writeIntField(1, encType)
-                                        writeIntField(2, symLen)
-                                    }
-                                    writeIntField(2, ROLE_INPUT) // client_role
-                                }
-                            }.toByteArray()
-                            MiniProtobuf.writeDelimited(output, cfgBytes)
+                        is PairStartResult.Error -> {
+                            closePairingSocket()
+                            listener.onError(v1Outcome.message)
                         }
-                        fields.any { it.number == 31 } -> {
-                            // ConfigurationAck -> TV is now showing the 6-char hex code!
-                            readyForPin = true
+                        is PairStartResult.FallbackToV1 -> {
+                            closePairingSocket()
+                            listener.onError("TV từ chối ghép đôi cả v2 và v1 — hãy dùng tab Bluetooth (Chuột)")
                         }
                     }
                 }
-
-                connectedHost = cleanHost
-                listener.onStatusChanged(false, "TV đang hiện mã ghép đôi 6 ký tự — hãy nhập mã trên điện thoại")
-                listener.onPairingCodeRequested(cleanHost)
-            } catch (e: Exception) {
-                Log.w(TAG, "Pairing start failed", e)
-                closePairingSocket()
-                listener.onError("Không thể ghép đôi với TV ($cleanHost:6467): ${e.message ?: "kiểm tra TV có hỗ trợ Android TV Remote"}")
+                is PairStartResult.Error -> {
+                    closePairingSocket()
+                    listener.onError(v2Outcome.message)
+                }
             }
         }
     }
 
+    private sealed class PairStartResult {
+        data class Ready(val pinLength: Int) : PairStartResult()
+        data class FallbackToV1(val reason: String) : PairStartResult()
+        data class Error(val message: String) : PairStartResult()
+    }
+
+    private fun tryStartPairingV2(host: String): PairStartResult {
+        return try {
+            val sslContext = AndroidTvCertManager.createSslContext(appContext)
+            val sock = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
+                connect(InetSocketAddress(host, PAIRING_PORT), CONNECT_TIMEOUT_MS)
+                soTimeout = PAIRING_READ_TIMEOUT_MS
+                tcpNoDelay = true
+                startHandshake()
+            }
+            pairingSocket = sock
+            val input = PushbackInputStream(sock.inputStream, 4)
+            val output = sock.outputStream
+
+            // 1. Send PairingRequest (v2, field 10)
+            val reqBytes = MiniProtobuf.Writer().apply {
+                writeIntField(1, 2)
+                writeIntField(2, STATUS_OK)
+                writeMessageField(10) {
+                    writeStringField(1, "atvremote")
+                    writeStringField(2, "SiConnect")
+                }
+            }.toByteArray()
+            MiniProtobuf.writeDelimited(output, reqBytes)
+
+            var negotiatedLen = 6
+            var lastStep = "PairingRequest"
+            while (true) {
+                val firstByte = input.read()
+                if (firstByte == -1) {
+                    return if (lastStep == "PairingRequest") {
+                        PairStartResult.FallbackToV1("TV closed on v2 PairingRequest")
+                    } else {
+                        PairStartResult.Error("TV đã đóng kết nối ở bước $lastStep")
+                    }
+                }
+                // A leading 0x00 byte means the TV sent a 4-byte Big-Endian Polo v1 length header!
+                if (firstByte == 0) {
+                    return PairStartResult.FallbackToV1("Leading 0x00 4-byte Polo v1 length header")
+                }
+                input.unread(firstByte)
+
+                val raw = MiniProtobuf.readDelimited(input)
+                    ?: return PairStartResult.Error("TV đã đóng kết nối ở bước $lastStep")
+                val fields = MiniProtobuf.parseFields(raw)
+                val tvProto = fields.firstOrNull { it.number == 1 }?.asInt() ?: -1
+                val status = fields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
+                if (tvProto == 1) {
+                    return PairStartResult.FallbackToV1("TV replied protocol_version=1")
+                }
+                if (status != STATUS_OK) {
+                    return if (lastStep == "PairingRequest") {
+                        PairStartResult.FallbackToV1("TV rejected v2 PairingRequest with status=$status")
+                    } else {
+                        PairStartResult.Error("TV từ chối v2 ở bước $lastStep (mã $status, proto=$tvProto)")
+                    }
+                }
+
+                when {
+                    fields.any { it.number == 11 } -> {
+                        lastStep = "Options"
+                        val optBytes = MiniProtobuf.Writer().apply {
+                            writeIntField(1, 2)
+                            writeIntField(2, STATUS_OK)
+                            writeMessageField(20) {
+                                writeMessageField(1) {
+                                    writeIntField(1, ENCODING_HEXADECIMAL)
+                                    writeIntField(2, 6)
+                                }
+                                writeIntField(3, ROLE_INPUT)
+                            }
+                        }.toByteArray()
+                        MiniProtobuf.writeDelimited(output, optBytes)
+                    }
+                    fields.any { it.number == 20 } -> {
+                        lastStep = "Configuration"
+                        var encType = ENCODING_HEXADECIMAL
+                        var symLen = 6
+                        fields.firstOrNull { it.number == 20 }?.let { optField ->
+                            val optSub = MiniProtobuf.parseFields(optField.bytes)
+                            val outEnc = optSub.firstOrNull { it.number == 2 } ?: optSub.firstOrNull { it.number == 1 }
+                            if (outEnc != null) {
+                                val encSub = MiniProtobuf.parseFields(outEnc.bytes)
+                                encSub.firstOrNull { it.number == 1 }?.asInt()?.let { if (it > 0) encType = it }
+                                encSub.firstOrNull { it.number == 2 }?.asInt()?.let { if (it in 4..8) symLen = it }
+                            }
+                        }
+                        negotiatedLen = symLen
+                        val cfgBytes = MiniProtobuf.Writer().apply {
+                            writeIntField(1, 2)
+                            writeIntField(2, STATUS_OK)
+                            writeMessageField(30) {
+                                writeMessageField(1) {
+                                    writeIntField(1, encType)
+                                    writeIntField(2, symLen)
+                                }
+                                writeIntField(2, ROLE_INPUT)
+                            }
+                        }.toByteArray()
+                        MiniProtobuf.writeDelimited(output, cfgBytes)
+                    }
+                    fields.any { it.number == 31 } -> {
+                        return PairStartResult.Ready(negotiatedLen)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "v2 pairing exception: ${e.message}")
+            PairStartResult.Error("Không thể kết nối cổng ghép đôi ($host:6467): ${e.message}")
+        }
+    }
+
     /**
-     * Step 2 of pairing: verify the 6-character hex code shown on TV and complete certificate pinning.
+     * Legacy Polo v1 pairing over port 6467:
+     * 4-byte Big-Endian length prefix, OuterMessage { protocol_version=1, status=200, type=3, payload=4 }.
+     */
+    private fun tryStartPairingV1(host: String): PairStartResult {
+        return try {
+            val sslContext = AndroidTvCertManager.createSslContext(appContext)
+            val sock = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
+                connect(InetSocketAddress(host, PAIRING_PORT), CONNECT_TIMEOUT_MS)
+                soTimeout = PAIRING_READ_TIMEOUT_MS
+                tcpNoDelay = true
+                startHandshake()
+            }
+            pairingSocket = sock
+            val input = sock.inputStream
+            val output = sock.outputStream
+
+            fun sendV1(msgType: Int, innerPayload: ByteArray) {
+                val outer = MiniProtobuf.Writer().apply {
+                    writeIntField(1, 1) // protocol_version = 1
+                    writeIntField(2, STATUS_OK)
+                    writeIntField(3, msgType)
+                    writeBytesField(4, innerPayload)
+                }.toByteArray()
+                MiniProtobuf.writeInt32Delimited(output, outer)
+            }
+
+            // 1. PairingRequest (type = 10)
+            val reqInner = MiniProtobuf.Writer().apply {
+                writeStringField(1, "androidtvremote")
+                writeStringField(2, "SiConnect")
+            }.toByteArray()
+            sendV1(10, reqInner)
+
+            var negotiatedLen = 4
+            var lastStep = "PairingRequest(v1)"
+            while (true) {
+                val raw = MiniProtobuf.readInt32Delimited(input)
+                    ?: return PairStartResult.Error("TV đã đóng kết nối ở bước $lastStep")
+                val fields = MiniProtobuf.parseFields(raw)
+                val status = fields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
+                val msgType = fields.firstOrNull { it.number == 3 }?.asInt() ?: -1
+                val payload = fields.firstOrNull { it.number == 4 }?.bytes ?: ByteArray(0)
+
+                if (status != STATUS_OK) {
+                    return PairStartResult.Error(
+                        "TV từ chối ghép đôi v1 ở bước $lastStep (mã $status). Hãy dùng tab Bluetooth (Chuột) ngay bên cạnh."
+                    )
+                }
+
+                when (msgType) {
+                    11 -> { // PAIRING_REQUEST_ACK -> send OPTIONS (20)
+                        lastStep = "Options(v1)"
+                        val optInner = MiniProtobuf.Writer().apply {
+                            writeMessageField(1) {
+                                writeIntField(1, ENCODING_HEXADECIMAL)
+                                writeIntField(2, 4)
+                            }
+                            writeIntField(3, ROLE_INPUT)
+                        }.toByteArray()
+                        sendV1(20, optInner)
+                    }
+                    20 -> { // OPTIONS -> send CONFIGURATION (30)
+                        lastStep = "Configuration(v1)"
+                        var encType = ENCODING_HEXADECIMAL
+                        var symLen = 4
+                        if (payload.isNotEmpty()) {
+                            val optSub = MiniProtobuf.parseFields(payload)
+                            val outEnc = optSub.firstOrNull { it.number == 2 } ?: optSub.firstOrNull { it.number == 1 }
+                            if (outEnc != null) {
+                                val encSub = MiniProtobuf.parseFields(outEnc.bytes)
+                                encSub.firstOrNull { it.number == 1 }?.asInt()?.let { if (it > 0) encType = it }
+                                encSub.firstOrNull { it.number == 2 }?.asInt()?.let { if (it in 4..8) symLen = it }
+                            }
+                        }
+                        negotiatedLen = symLen
+                        val cfgInner = MiniProtobuf.Writer().apply {
+                            writeMessageField(1) {
+                                writeIntField(1, encType)
+                                writeIntField(2, symLen)
+                            }
+                            writeIntField(2, ROLE_INPUT)
+                        }.toByteArray()
+                        sendV1(30, cfgInner)
+                    }
+                    31 -> { // CONFIGURATION_ACK -> TV is now showing the 4-char hex PIN!
+                        return PairStartResult.Ready(negotiatedLen)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "v1 pairing exception", e)
+            PairStartResult.Error("Ghép đôi Wi-Fi v1 thất bại ($host:6467): ${e.message}. Hãy dùng tab Bluetooth (Chuột)!")
+        }
+    }
+
+    /**
+     * Step 2 of pairing: verifies the 4-char (v1) or 6-char (v2) hex PIN shown on TV.
      */
     fun finishPairing(rawHexCode: String) {
+        val expectedLen = pairingPinLength
         val code = rawHexCode.trim().uppercase()
-        if (code.length != 6 || !code.all { it in '0'..'9' || it in 'A'..'F' }) {
-            listener.onError("Mã ghép đôi phải gồm đúng 6 ký tự Hex (0-9, A-F)")
+        if (code.length != expectedLen || !code.all { it in '0'..'9' || it in 'A'..'F' }) {
+            listener.onError("Mã ghép đôi phải gồm đúng $expectedLen ký tự Hex (0-9, A-F)")
             return
         }
 
@@ -207,32 +377,54 @@ class AndroidTvRemoteClient(
                 }.digest()
 
                 if (sha256[0] != expectedFirstByte) {
-                    listener.onError("Mã ghép đôi không khớp — hãy kiểm tra lại 6 ký tự trên màn hình TV")
+                    listener.onError("Mã ghép đôi không khớp — hãy kiểm tra lại $expectedLen ký tự trên TV")
                     return@launch
                 }
 
-                // Send Secret (field 40)
-                val secretMsg = MiniProtobuf.Writer().apply {
-                    writeIntField(1, 2)
-                    writeIntField(2, STATUS_OK)
-                    writeMessageField(40) {
+                if (pairingProtocolVersion == 1) {
+                    val secretInner = MiniProtobuf.Writer().apply {
                         writeBytesField(1, sha256)
-                    }
-                }.toByteArray()
-                MiniProtobuf.writeDelimited(sock.outputStream, secretMsg)
+                    }.toByteArray()
+                    val outer = MiniProtobuf.Writer().apply {
+                        writeIntField(1, 1)
+                        writeIntField(2, STATUS_OK)
+                        writeIntField(3, 40) // SECRET
+                        writeBytesField(4, secretInner)
+                    }.toByteArray()
+                    MiniProtobuf.writeInt32Delimited(sock.outputStream, outer)
 
-                val ackRaw = MiniProtobuf.readDelimited(sock.inputStream)
-                    ?: throw IOException("TV đã đóng kết nối khi xác nhận mã")
-                val ackFields = MiniProtobuf.parseFields(ackRaw)
-                val status = ackFields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
-                if (status != STATUS_OK || ackFields.none { it.number == 41 }) {
-                    throw IOException("Ghép đôi thất bại (mã $status)")
+                    val ackRaw = MiniProtobuf.readInt32Delimited(sock.inputStream)
+                        ?: throw IOException("TV đã đóng kết nối khi xác nhận mã v1")
+                    val ackFields = MiniProtobuf.parseFields(ackRaw)
+                    val status = ackFields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
+                    val type = ackFields.firstOrNull { it.number == 3 }?.asInt() ?: -1
+                    if (status != STATUS_OK || type != 41) {
+                        throw IOException("Ghép đôi v1 thất bại (mã $status)")
+                    }
+                } else {
+                    val secretMsg = MiniProtobuf.Writer().apply {
+                        writeIntField(1, 2)
+                        writeIntField(2, STATUS_OK)
+                        writeMessageField(40) {
+                            writeBytesField(1, sha256)
+                        }
+                    }.toByteArray()
+                    MiniProtobuf.writeDelimited(sock.outputStream, secretMsg)
+
+                    val ackRaw = MiniProtobuf.readDelimited(sock.inputStream)
+                        ?: throw IOException("TV đã đóng kết nối khi xác nhận mã")
+                    val ackFields = MiniProtobuf.parseFields(ackRaw)
+                    val status = ackFields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
+                    if (status != STATUS_OK || ackFields.none { it.number == 41 }) {
+                        throw IOException("Ghép đôi thất bại (mã $status)")
+                    }
                 }
 
+                val version = pairingProtocolVersion
                 closePairingSocket()
+                saveProtocolVersion(host, version)
                 listener.onPairingCompleted(host)
-                // Automatically connect to Remote Control session on port 6466
-                connectRemoteInternal(host)
+                connectRemoteInternal(host, version)
             } catch (e: Exception) {
                 Log.w(TAG, "Finish pairing failed", e)
                 closePairingSocket()
@@ -242,7 +434,7 @@ class AndroidTvRemoteClient(
     }
 
     /**
-     * Connects directly to an already-paired Android TV on port 6466.
+     * Connects to an already-paired Android TV on port 6466 using its saved protocol version (v1 or v2).
      */
     fun connectRemote(host: String) {
         val cleanHost = host.trim()
@@ -250,14 +442,16 @@ class AndroidTvRemoteClient(
             listener.onError("Vui lòng nhập địa chỉ IP của TV Box")
             return
         }
+        val savedVer = getSavedProtocolVersion(cleanHost)
         scope.launch {
-            connectRemoteInternal(cleanHost)
+            connectRemoteInternal(cleanHost, savedVer)
         }
     }
 
-    private suspend fun connectRemoteInternal(host: String) {
+    private suspend fun connectRemoteInternal(host: String, version: Int) {
         disconnectRemote()
-        listener.onStatusChanged(false, "Đang kết nối Android TV Remote tới $host...")
+        remoteProtocolVersion = version
+        listener.onStatusChanged(false, "Đang kết nối Android TV Remote (v$version) tới $host...")
 
         try {
             val sslContext = AndroidTvCertManager.createSslContext(appContext)
@@ -272,12 +466,11 @@ class AndroidTvRemoteClient(
             remoteSocket = sock
             connectedHost = host
             remoteConnected.set(true)
-            activeFeatures.set(DEFAULT_FEATURES)
 
-            val input = sock.inputStream
-            while (remoteConnected.get() && !sock.isClosed) {
-                val raw = MiniProtobuf.readDelimited(input) ?: break
-                handleRemoteMessage(raw, host)
+            if (version == 1) {
+                runRemoteLoopV1(sock, host)
+            } else {
+                runRemoteLoopV2(sock, host)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Remote connection ended: ${e.message}")
@@ -300,7 +493,68 @@ class AndroidTvRemoteClient(
         }
     }
 
-    private fun handleRemoteMessage(raw: ByteArray, host: String) {
+    private fun runRemoteLoopV2(sock: SSLSocket, host: String) {
+        activeFeatures.set(DEFAULT_FEATURES)
+        val input = sock.inputStream
+        while (remoteConnected.get() && !sock.isClosed) {
+            val raw = MiniProtobuf.readDelimited(input) ?: break
+            handleRemoteMessageV2(raw, host)
+        }
+    }
+
+    /**
+     * Legacy Android TV Remote v1 binary session loop on port 6466.
+     * Packet layout: [version(1B)=1, msgType(1B), payloadLen(2B big-endian), payload...]
+     */
+    private fun runRemoteLoopV1(sock: SSLSocket, host: String) {
+        val input = sock.inputStream
+        // Send initial v1 CONFIGURE packet (msgType=0, 6 zero bytes: version/capabilities)
+        sendRawBytes(byteArrayOf(1, 0, 0, 6, 0, 0, 0, 0, 0, 0))
+        listener.onStatusChanged(true, "Đã kết nối Android TV Remote v1 ($host)")
+
+        val header = ByteArray(4)
+        while (remoteConnected.get() && !sock.isClosed) {
+            readFully(input, header)
+            val msgType = header[1].toInt() and 0xFF
+            val len = ((header[2].toInt() and 0xFF) shl 8) or (header[3].toInt() and 0xFF)
+            val payload = if (len > 0 && len < 65536) {
+                ByteArray(len).also { readFully(input, it) }
+            } else {
+                ByteArray(0)
+            }
+            when (msgType) {
+                0 -> {
+                    // Server configure ack -> confirm ready
+                    listener.onStatusChanged(true, "Đã kết nối Android TV Remote v1 ($host) — Sẵn sàng")
+                }
+                10 -> {
+                    // Server PING -> reply PONG (msgType = 11)
+                    sendRawBytes(byteArrayOf(1, 11, 0, 0))
+                }
+                11 -> {
+                    // Keepalive ping variant -> echo
+                    val reply = ByteArray(4 + payload.size)
+                    reply[0] = 1
+                    reply[1] = 11
+                    reply[2] = header[2]
+                    reply[3] = header[3]
+                    System.arraycopy(payload, 0, reply, 4, payload.size)
+                    sendRawBytes(reply)
+                }
+            }
+        }
+    }
+
+    private fun readFully(input: InputStream, dest: ByteArray) {
+        var offset = 0
+        while (offset < dest.size) {
+            val n = input.read(dest, offset, dest.size - offset)
+            if (n < 0) throw EOFException("Stream closed")
+            offset += n
+        }
+    }
+
+    private fun handleRemoteMessageV2(raw: ByteArray, host: String) {
         val fields = try {
             MiniProtobuf.parseFields(raw)
         } catch (e: Exception) {
@@ -308,7 +562,6 @@ class AndroidTvRemoteClient(
             return
         }
 
-        // Field 1: RemoteConfigure -> reply with our RemoteConfigure
         fields.firstOrNull { it.number == 1 }?.let { cfgField ->
             val cfgSub = MiniProtobuf.parseFields(cfgField.bytes)
             val serverFeatures = cfgSub.firstOrNull { it.number == 1 }?.asInt() ?: DEFAULT_FEATURES
@@ -328,22 +581,20 @@ class AndroidTvRemoteClient(
                     }
                 }
             }.toByteArray()
-            sendRawRemoteMessage(reply)
+            sendRawRemoteMessageV2(reply)
             return
         }
 
-        // Field 2: RemoteSetActive -> echo active feature mask
         if (fields.any { it.number == 2 }) {
             val reply = MiniProtobuf.Writer().apply {
                 writeMessageField(2) {
                     writeIntField(1, activeFeatures.get())
                 }
             }.toByteArray()
-            sendRawRemoteMessage(reply)
+            sendRawRemoteMessageV2(reply)
             return
         }
 
-        // Field 8: RemotePingRequest -> reply RemotePingResponse (field 9) immediately!
         fields.firstOrNull { it.number == 8 }?.let { pingField ->
             val pingSub = MiniProtobuf.parseFields(pingField.bytes)
             val val1 = pingSub.firstOrNull { it.number == 1 }?.asInt() ?: 0
@@ -352,17 +603,15 @@ class AndroidTvRemoteClient(
                     writeIntField(1, val1)
                 }
             }.toByteArray()
-            sendRawRemoteMessage(pong)
+            sendRawRemoteMessageV2(pong)
             return
         }
 
-        // Field 40: RemoteStart -> session ready!
         if (fields.any { it.number == 40 }) {
             listener.onStatusChanged(true, "Đã kết nối Android TV Remote ($host) — Sẵn sàng điều khiển")
             return
         }
 
-        // Field 20: RemoteImeKeyInject -> capture ime_counter & field_counter
         fields.firstOrNull { it.number == 20 }?.let { imeInject ->
             val sub = MiniProtobuf.parseFields(imeInject.bytes)
             sub.firstOrNull { it.number == 1 }?.let { appInfo ->
@@ -376,7 +625,6 @@ class AndroidTvRemoteClient(
             return
         }
 
-        // Field 22: RemoteImeShowRequest -> update field_counter
         fields.firstOrNull { it.number == 22 }?.let { imeShow ->
             val sub = MiniProtobuf.parseFields(imeShow.bytes)
             sub.firstOrNull { it.number == 2 }?.let { tf ->
@@ -386,7 +634,6 @@ class AndroidTvRemoteClient(
             return
         }
 
-        // Field 21: RemoteImeBatchEdit -> capture counters if present
         fields.firstOrNull { it.number == 21 }?.let { batch ->
             val sub = MiniProtobuf.parseFields(batch.bytes)
             sub.firstOrNull { it.number == 1 }?.let { imeCounter.set(it.asInt()) }
@@ -397,39 +644,77 @@ class AndroidTvRemoteClient(
     fun sendKey(keyCode: Int, direction: Int = DIRECTION_SHORT) {
         if (!isConnected()) return
         scope.launch {
-            val msg = MiniProtobuf.Writer().apply {
-                writeMessageField(10) { // remote_key_inject
-                    writeIntField(1, keyCode)
-                    writeIntField(2, direction)
-                }
-            }.toByteArray()
-            sendRawRemoteMessage(msg)
+            if (remoteProtocolVersion == 1) {
+                val down = buildV1KeyPacket(v1KeyCounter.getAndIncrement(), action = 0, keyCode = keyCode)
+                val up = buildV1KeyPacket(v1KeyCounter.getAndIncrement(), action = 1, keyCode = keyCode)
+                sendRawBytes(down)
+                sendRawBytes(up)
+            } else {
+                val msg = MiniProtobuf.Writer().apply {
+                    writeMessageField(10) {
+                        writeIntField(1, keyCode)
+                        writeIntField(2, direction)
+                    }
+                }.toByteArray()
+                sendRawRemoteMessageV2(msg)
+            }
         }
     }
 
-    /**
-     * Injects text directly into the focused text field on Android TV via RemoteImeBatchEdit.
-     */
+    private fun buildV1KeyPacket(counter: Long, action: Int, keyCode: Int): ByteArray {
+        return ByteBuffer.allocate(20)
+            .order(ByteOrder.BIG_ENDIAN)
+            .put(1.toByte()) // version = 1
+            .put(2.toByte()) // msgType = KEY_EVENT
+            .putShort(16.toShort()) // payload size = 16 bytes
+            .putLong(counter)
+            .putInt(action) // 0 = DOWN, 1 = UP
+            .putInt(keyCode)
+            .array()
+    }
+
     fun sendText(text: String) {
         if (text.isEmpty() || !isConnected()) return
         scope.launch {
-            val msg = MiniProtobuf.Writer().apply {
-                writeMessageField(21) { // remote_ime_batch_edit
-                    val c1 = imeCounter.get()
-                    val c2 = imeFieldCounter.get()
-                    if (c1 != 0) writeIntField(1, c1)
-                    if (c2 != 0) writeIntField(2, c2)
-                    writeMessageField(3) { // edit_info
-                        writeIntField(1, 1) // insert = 1
-                        writeMessageField(2) { // text_field_status (RemoteImeObject)
-                            writeIntField(1, text.length) // start
-                            writeIntField(2, text.length) // end
-                            writeStringField(3, text) // value
+            if (remoteProtocolVersion == 1) {
+                // On v1, send ASCII characters as key events
+                for (ch in text) {
+                    val code = charToAndroidKeyCode(ch) ?: continue
+                    sendRawBytes(buildV1KeyPacket(v1KeyCounter.getAndIncrement(), 0, code))
+                    sendRawBytes(buildV1KeyPacket(v1KeyCounter.getAndIncrement(), 1, code))
+                }
+            } else {
+                val msg = MiniProtobuf.Writer().apply {
+                    writeMessageField(21) {
+                        val c1 = imeCounter.get()
+                        val c2 = imeFieldCounter.get()
+                        if (c1 != 0) writeIntField(1, c1)
+                        if (c2 != 0) writeIntField(2, c2)
+                        writeMessageField(3) {
+                            writeIntField(1, 1)
+                            writeMessageField(2) {
+                                writeIntField(1, text.length)
+                                writeIntField(2, text.length)
+                                writeStringField(3, text)
+                            }
                         }
                     }
-                }
-            }.toByteArray()
-            sendRawRemoteMessage(msg)
+                }.toByteArray()
+                sendRawRemoteMessageV2(msg)
+            }
+        }
+    }
+
+    private fun charToAndroidKeyCode(c: Char): Int? {
+        return when (c.lowercaseChar()) {
+            in 'a'..'z' -> 29 + (c.lowercaseChar() - 'a')
+            in '0'..'9' -> 7 + (c - '0')
+            ' ' -> 62
+            '.' -> 56
+            '/' -> 76
+            '-' -> 69
+            ',' -> 55
+            else -> null
         }
     }
 
@@ -448,17 +733,39 @@ class AndroidTvRemoteClient(
         closeRemoteSocketQuietly()
     }
 
-    private fun sendRawRemoteMessage(bytes: ByteArray) {
+    private fun sendRawRemoteMessageV2(bytes: ByteArray) {
         val sock = remoteSocket ?: return
         if (sock.isClosed) return
         synchronized(writeLock) {
             try {
                 MiniProtobuf.writeDelimited(sock.outputStream, bytes)
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to write remote message: ${e.message}")
+                Log.w(TAG, "Failed to write v2 remote message: ${e.message}")
                 disconnectRemote()
             }
         }
+    }
+
+    private fun sendRawBytes(bytes: ByteArray) {
+        val sock = remoteSocket ?: return
+        if (sock.isClosed) return
+        synchronized(writeLock) {
+            try {
+                sock.outputStream.write(bytes)
+                sock.outputStream.flush()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to write v1 remote message: ${e.message}")
+                disconnectRemote()
+            }
+        }
+    }
+
+    private fun saveProtocolVersion(host: String, version: Int) {
+        prefs.edit().putInt("proto_$host", version).apply()
+    }
+
+    private fun getSavedProtocolVersion(host: String): Int {
+        return prefs.getInt("proto_$host", 2)
     }
 
     private fun closePairingSocket() {
@@ -514,7 +821,6 @@ class AndroidTvRemoteClient(
         const val DIRECTION_END_LONG = 2
         const val DIRECTION_SHORT = 3
 
-        // Android KeyEvent keycodes matching RemoteKeyCode in remotemessage.proto
         const val KEYCODE_HOME = 3
         const val KEYCODE_BACK = 4
         const val KEYCODE_DPAD_UP = 19
@@ -529,8 +835,6 @@ class AndroidTvRemoteClient(
         const val KEYCODE_DEL = 67
         const val KEYCODE_MENU = 82
         const val KEYCODE_MEDIA_PLAY_PAUSE = 85
-        const val KEYCODE_MEDIA_NEXT = 87
-        const val KEYCODE_MEDIA_PREVIOUS = 88
         const val KEYCODE_VOLUME_MUTE = 164
     }
 }

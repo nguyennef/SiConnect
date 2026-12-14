@@ -177,4 +177,53 @@ internal object MiniProtobuf {
         }
         return buf
     }
+
+    /**
+     * Writes a 4-byte Big-Endian length-prefixed protobuf payload (used by legacy Polo v1).
+     */
+    @Throws(IOException::class)
+    fun writeInt32Delimited(output: OutputStream, payload: ByteArray) {
+        val len = payload.size
+        val header = byteArrayOf(
+            ((len ushr 24) and 0xFF).toByte(),
+            ((len ushr 16) and 0xFF).toByte(),
+            ((len ushr 8) and 0xFF).toByte(),
+            (len and 0xFF).toByte()
+        )
+        output.write(header)
+        output.write(payload)
+        output.flush()
+    }
+
+    /**
+     * Reads a 4-byte Big-Endian length-prefixed protobuf payload (used by legacy Polo v1).
+     */
+    @Throws(IOException::class)
+    fun readInt32Delimited(input: InputStream): ByteArray? {
+        val header = ByteArray(4)
+        var got = 0
+        while (got < 4) {
+            val n = input.read(header, got, 4 - got)
+            if (n < 0) {
+                if (got == 0) return null
+                throw EOFException("Unexpected EOF reading 4-byte Polo v1 length")
+            }
+            got += n
+        }
+        val length = ((header[0].toInt() and 0xFF) shl 24) or
+            ((header[1].toInt() and 0xFF) shl 16) or
+            ((header[2].toInt() and 0xFF) shl 8) or
+            (header[3].toInt() and 0xFF)
+        if (length < 0 || length > 2 * 1024 * 1024) {
+            throw IOException("Invalid Polo v1 frame size: $length")
+        }
+        val buf = ByteArray(length)
+        var readTotal = 0
+        while (readTotal < length) {
+            val n = input.read(buf, readTotal, length - readTotal)
+            if (n < 0) throw EOFException("Truncated Polo v1 message ($readTotal/$length)")
+            readTotal += n
+        }
+        return buf
+    }
 }
