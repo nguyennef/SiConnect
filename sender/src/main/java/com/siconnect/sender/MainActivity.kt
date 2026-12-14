@@ -17,6 +17,9 @@ import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -38,8 +41,11 @@ import com.siconnect.sender.remote.BluetoothHidRemoteController
 import com.siconnect.sender.remote.TouchpadView
 import com.siconnect.sender.service.ScreenCastService
 import com.siconnect.sender.ui.QrScannerActivity
+import com.siconnect.shared.AppUpdater
+import com.siconnect.shared.AppVariant
 import com.siconnect.shared.NetworkMode
 import com.siconnect.shared.SiConnectConfig
+import com.siconnect.shared.UpdateInfo
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -52,6 +58,7 @@ class MainActivity : AppCompatActivity() {
 
     private var useBluetoothRemote = false
     private var pendingBtAction: (() -> Unit)? = null
+    private var pendingUpdateToInstall: UpdateInfo? = null
 
     private var resolvedHostIp: String = ""
     private var resolvedPort: Int = SiConnectConfig.DEFAULT_TCP_PORT
@@ -161,6 +168,7 @@ class MainActivity : AppCompatActivity() {
         setupConfigurationSwitches()
         setupPrimaryActionButton()
         setupRemoteTvSection()
+        setupInAppUpdater()
         observeCastState()
     }
 
@@ -181,6 +189,11 @@ class MainActivity : AppCompatActivity() {
             if (enabled) {
                 Toast.makeText(this, "Đã bật Tương tác ngược từ TV", Toast.LENGTH_SHORT).show()
             }
+        }
+        val queuedUpdate = pendingUpdateToInstall
+        if (queuedUpdate != null && AppUpdater.canInstallPackages(this)) {
+            pendingUpdateToInstall = null
+            downloadAndInstallUpdate(queuedUpdate)
         }
     }
 
@@ -906,6 +919,131 @@ class MainActivity : AppCompatActivity() {
             .edit()
             .putString(KEY_LAST_TV_IP, ip)
             .apply()
+    }
+
+    // ==================== IN-APP OTA SELF-UPDATER ====================
+
+    private fun setupInAppUpdater() {
+        binding.btnCheckUpdate.text = "v${BuildConfig.VERSION_NAME} • Cập nhật"
+        binding.btnCheckUpdate.setOnClickListener {
+            checkForAppUpdate(manual = true)
+        }
+        checkForAppUpdate(manual = false)
+    }
+
+    private fun checkForAppUpdate(manual: Boolean) {
+        val variant = if (BuildConfig.REMOTE_CONTROL_SUPPORTED) {
+            AppVariant.SENDER_REMOTE
+        } else {
+            AppVariant.SENDER_STANDARD
+        }
+        if (manual) {
+            binding.btnCheckUpdate.isEnabled = false
+            Toast.makeText(this, "Đang kiểm tra bản cập nhật mới...", Toast.LENGTH_SHORT).show()
+        }
+        lifecycleScope.launch {
+            try {
+                val update = AppUpdater.checkForUpdate(BuildConfig.VERSION_CODE, variant)
+                if (manual) binding.btnCheckUpdate.isEnabled = true
+                if (update != null) {
+                    showUpdateAvailableDialog(update)
+                } else if (manual) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Bạn đang dùng phiên bản mới nhất (v${BuildConfig.VERSION_NAME})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: Exception) {
+                if (manual) {
+                    binding.btnCheckUpdate.isEnabled = true
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Không kiểm tra được cập nhật: ${e.message ?: "lỗi mạng"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(update: UpdateInfo) {
+        AlertDialog.Builder(this)
+            .setTitle("Có bản cập nhật mới (v${update.versionName})")
+            .setMessage(
+                "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}\n" +
+                    "Phiên bản mới: v${update.versionName}\n\n" +
+                    "Thay đổi: ${update.changelog}\n\n" +
+                    "Bấm \"Cập nhật ngay\" để tự động tải và cài đè giữ nguyên cài đặt."
+            )
+            .setPositiveButton("Cập nhật ngay") { _, _ ->
+                if (!AppUpdater.canInstallPackages(this)) {
+                    pendingUpdateToInstall = update
+                    AlertDialog.Builder(this)
+                        .setTitle("Cấp quyền cài bản cập nhật")
+                        .setMessage("Bật \"Cho phép từ nguồn này\" cho SiConnect (chỉ cần bật 1 lần), sau đó quay lại để app tự động tải và cập nhật.")
+                        .setPositiveButton("Mở Cài đặt") { _, _ ->
+                            AppUpdater.createInstallPermissionIntent(this)?.let { startActivity(it) }
+                        }
+                        .setNegativeButton(R.string.btn_cancel) { _, _ ->
+                            pendingUpdateToInstall = null
+                        }
+                        .show()
+                } else {
+                    downloadAndInstallUpdate(update)
+                }
+            }
+            .setNegativeButton("Để sau", null)
+            .show()
+    }
+
+    private fun downloadAndInstallUpdate(update: UpdateInfo) {
+        val statusText = TextView(this).apply {
+            text = "Đang tải bản v${update.versionName}... 0%"
+            setPadding(0, 0, 0, 20)
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 36, 56, 24)
+            addView(statusText)
+            addView(progressBar)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Đang cập nhật SiConnect")
+            .setView(container)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        val fileName = if (BuildConfig.REMOTE_CONTROL_SUPPORTED) {
+            "mobile-sender-remote-${update.versionCode}.apk"
+        } else {
+            "mobile-sender-${update.versionCode}.apk"
+        }
+
+        lifecycleScope.launch {
+            try {
+                val apkFile = AppUpdater.downloadApk(this@MainActivity, update.apkUrl, fileName) { pct ->
+                    runOnUiThread {
+                        progressBar.progress = pct
+                        statusText.text = "Đang tải bản v${update.versionName}... $pct%"
+                    }
+                }
+                dialog.dismiss()
+                AppUpdater.launchApkInstaller(this@MainActivity, apkFile)
+            } catch (e: Exception) {
+                dialog.dismiss()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Tải bản cập nhật thất bại: ${e.message ?: "lỗi mạng"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     private enum class RemoteAction {

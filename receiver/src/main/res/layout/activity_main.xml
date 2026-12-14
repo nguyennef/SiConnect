@@ -52,6 +52,20 @@
 
             <!-- D-pad focusable utility actions -->
             <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnCheckUpdate"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginEnd="14dp"
+                android:background="@drawable/bg_tv_button"
+                android:focusable="true"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="Cập nhật"
+                android:textAllCaps="false"
+                android:textColor="@color/tv_text_primary"
+                android:textSize="15sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnToggleRelay"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"

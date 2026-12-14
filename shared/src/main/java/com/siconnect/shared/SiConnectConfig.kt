@@ -45,4 +45,8 @@ object SiConnectConfig {
 
     /** Safety cap for single binary packet payload (8 MB). */
     const val MAX_PAYLOAD_SIZE = 8 * 1024 * 1024
+
+    /** In-app OTA update metadata published automatically by GitHub Actions on every release. */
+    const val UPDATE_MANIFEST_URL =
+        "https://github.com/nguyennef/SiConnect/releases/download/latest/version.json"
 }

@@ -7,12 +7,14 @@ android {
     namespace = "com.siconnect.sender"
     compileSdk = 35
 
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
     defaultConfig {
         applicationId = "com.siconnect.sender"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciRunNumber
+        versionName = "1.0.$ciRunNumber"
     }
 
     signingConfigs {

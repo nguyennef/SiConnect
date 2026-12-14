@@ -107,6 +107,26 @@ jobs:
           cp "$SENDER_STD_APK" release-apks/mobile-sender.apk
           cp "$SENDER_REMOTE_APK" release-apks/mobile-sender-remote.apk
           cp "$RECEIVER_APK" release-apks/tvbox-receiver.apk
+
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          REPO_SLUG="${GITHUB_REPOSITORY}"
+          python3 - "$RUN_NUM" "$COMMIT_MSG" "$REPO_SLUG" << 'EOF' > release-apks/version.json
+          import json, sys
+          run_num = int(sys.argv[1])
+          changelog = sys.argv[2]
+          repo = sys.argv[3]
+          base = f"https://github.com/{repo}/releases/download/latest"
+          print(json.dumps({
+              "versionCode": run_num,
+              "versionName": f"1.0.{run_num}",
+              "changelog": changelog,
+              "senderUrl": f"{base}/mobile-sender.apk",
+              "senderRemoteUrl": f"{base}/mobile-sender-remote.apk",
+              "receiverUrl": f"{base}/tvbox-receiver.apk"
+          }, ensure_ascii=False, indent=2))
+          EOF
+          cat release-apks/version.json
           ls -lh release-apks/
 
       - name: Upload APKs as workflow artifacts
@@ -117,6 +137,7 @@ jobs:
             release-apks/mobile-sender.apk
             release-apks/mobile-sender-remote.apk
             release-apks/tvbox-receiver.apk
+            release-apks/version.json
 
       - name: Publish GitHub Release with direct APK downloads
         uses: softprops/action-gh-release@v2
@@ -124,11 +145,11 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
           name: ${{ startsWith(github.ref, 'refs/tags/') && format('SiConnect {0}', github.ref_name) || 'SiConnect Latest Build' }}
           body: |
-            ## SiConnect — Trình chiếu màn hình độ trễ siêu thấp
+            ## SiConnect — Trình chiếu màn hình & Remote TV độ trễ siêu thấp (v1.0.${{ github.run_number }})
 
             Tải trực tiếp các tệp APK đã ký sẵn:
             - **Android TV / TV Box:** `tvbox-receiver.apk`
-            - **Điện thoại Android (Bản tiêu chuẩn — khuyến nghị, không dùng quyền Trợ năng):** `mobile-sender.apk`
+            - **Điện thoại Android (Bản tiêu chuẩn — khuyến nghị, có Remote TV Wi-Fi & Bluetooth):** `mobile-sender.apk`
             - **Điện thoại Android (Bản mở rộng có điều khiển ngược từ chuột TV):** `mobile-sender-remote.apk`
 
             *(Tự động đóng gói bởi GitHub Actions từ commit `${{ github.sha }}`)*
@@ -137,3 +158,4 @@ jobs:
             release-apks/mobile-sender.apk
             release-apks/mobile-sender-remote.apk
             release-apks/tvbox-receiver.apk
+            release-apks/version.json

@@ -16,6 +16,10 @@ import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -23,17 +27,22 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import com.siconnect.receiver.databinding.ActivityMainBinding
 import com.siconnect.receiver.media.AudioPlayer
 import com.siconnect.receiver.media.VideoDecoder
 import com.siconnect.receiver.network.NsdAdvertiser
 import com.siconnect.receiver.network.ReceiverServer
 import com.siconnect.receiver.util.QrCodeGenerator
+import com.siconnect.shared.AppUpdater
+import com.siconnect.shared.AppVariant
 import com.siconnect.shared.HandshakeRequest
 import com.siconnect.shared.NetworkUtils
 import com.siconnect.shared.QrPayload
 import com.siconnect.shared.SiConnectConfig
 import com.siconnect.shared.TouchEventPayload
+import com.siconnect.shared.UpdateInfo
+import kotlinx.coroutines.launch
 import kotlin.math.hypot
 
 class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder.Callback {
@@ -55,6 +64,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
     private var relayUrl = SiConnectConfig.DEFAULT_RELAY_URL
 
     private var lastBackPressMs = 0L
+    private var pendingUpdateToInstall: UpdateInfo? = null
 
     // Reverse touch/mouse tracking on TV Box
     private var pointerDownX = 0f
@@ -83,7 +93,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterImmersiveMode()
 
-        binding.tvDeviceName.text = "${Build.MANUFACTURER} ${Build.MODEL}"
+        binding.tvDeviceName.text = "${Build.MANUFACTURER} ${Build.MODEL} • v${BuildConfig.VERSION_NAME}"
 
         videoDecoder = VideoDecoder { width, height ->
             runOnUiThread {
@@ -106,11 +116,17 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         receiverServer.startLanServer(currentPin)
         refreshNetworkAndBroadcast()
         registerNetworkMonitor()
+        checkForTvUpdate(manual = false)
     }
 
     override fun onResume() {
         super.onResume()
         enterImmersiveMode()
+        val queuedUpdate = pendingUpdateToInstall
+        if (queuedUpdate != null && AppUpdater.canInstallPackages(this)) {
+            pendingUpdateToInstall = null
+            downloadAndInstallTvUpdate(queuedUpdate)
+        }
     }
 
     override fun onDestroy() {
@@ -124,6 +140,10 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
     }
 
     private fun setupStandbyButtons() {
+        binding.btnCheckUpdate.setOnClickListener {
+            checkForTvUpdate(manual = true)
+        }
+
         binding.btnRefreshPin.setOnClickListener {
             currentPin = NetworkUtils.generateSixDigitPin()
             updatePinDisplay()
@@ -161,6 +181,116 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
             }
             .setNegativeButton("Hủy", null)
             .show()
+    }
+
+    // ==================== IN-APP OTA SELF-UPDATER (ANDROID TV) ====================
+
+    private fun checkForTvUpdate(manual: Boolean) {
+        if (manual) {
+            binding.btnCheckUpdate.isEnabled = false
+            Toast.makeText(this, "Đang kiểm tra bản cập nhật mới cho TV...", Toast.LENGTH_SHORT).show()
+        }
+        lifecycleScope.launch {
+            try {
+                val update = AppUpdater.checkForUpdate(BuildConfig.VERSION_CODE, AppVariant.RECEIVER)
+                if (manual) binding.btnCheckUpdate.isEnabled = true
+                if (update != null && !isCasting) {
+                    showTvUpdateDialog(update)
+                } else if (manual) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "SiConnect TV đã là bản mới nhất (v${BuildConfig.VERSION_NAME})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: Exception) {
+                if (manual) {
+                    binding.btnCheckUpdate.isEnabled = true
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Không kiểm tra được cập nhật: ${e.message ?: "lỗi mạng"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showTvUpdateDialog(update: UpdateInfo) {
+        AlertDialog.Builder(this)
+            .setTitle("Có bản cập nhật SiConnect TV (v${update.versionName})")
+            .setMessage(
+                "Bản hiện tại: v${BuildConfig.VERSION_NAME}\n" +
+                    "Bản mới: v${update.versionName}\n\n" +
+                    "Thay đổi: ${update.changelog}\n\n" +
+                    "Bấm \"Cập nhật ngay\" để tự tải và cài đè ngay trên TV Box."
+            )
+            .setPositiveButton("Cập nhật ngay") { _, _ ->
+                if (!AppUpdater.canInstallPackages(this)) {
+                    pendingUpdateToInstall = update
+                    AlertDialog.Builder(this)
+                        .setTitle("Cấp quyền cài bản cập nhật trên TV")
+                        .setMessage("Bật quyền \"Cài đặt ứng dụng không rõ nguồn gốc\" cho SiConnect TV (chỉ cần bật 1 lần), sau đó nhấn Back quay lại.")
+                        .setPositiveButton("Mở Cài đặt") { _, _ ->
+                            AppUpdater.createInstallPermissionIntent(this)?.let { startActivity(it) }
+                        }
+                        .setNegativeButton("Hủy") { _, _ ->
+                            pendingUpdateToInstall = null
+                        }
+                        .show()
+                } else {
+                    downloadAndInstallTvUpdate(update)
+                }
+            }
+            .setNegativeButton("Để sau", null)
+            .show()
+    }
+
+    private fun downloadAndInstallTvUpdate(update: UpdateInfo) {
+        val statusText = TextView(this).apply {
+            text = "Đang tải SiConnect TV v${update.versionName}... 0%"
+            setPadding(0, 0, 0, 20)
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 36, 56, 24)
+            addView(statusText)
+            addView(progressBar)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Đang cập nhật SiConnect TV")
+            .setView(container)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        lifecycleScope.launch {
+            try {
+                val apkFile = AppUpdater.downloadApk(
+                    this@MainActivity,
+                    update.apkUrl,
+                    "tvbox-receiver-${update.versionCode}.apk"
+                ) { pct ->
+                    runOnUiThread {
+                        progressBar.progress = pct
+                        statusText.text = "Đang tải SiConnect TV v${update.versionName}... $pct%"
+                    }
+                }
+                dialog.dismiss()
+                AppUpdater.launchApkInstaller(this@MainActivity, apkFile)
+            } catch (e: Exception) {
+                dialog.dismiss()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Tải bản cập nhật TV thất bại: ${e.message ?: "lỗi mạng"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
