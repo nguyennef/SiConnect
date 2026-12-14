@@ -58,7 +58,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
     private lateinit var receiverServer: ReceiverServer
     private lateinit var connectivityManager: ConnectivityManager
 
-    private var currentPin: String = NetworkUtils.generateSixDigitPin()
+    private var currentPin: String = ""
     private var currentIp: String? = null
     private var isCasting = false
     private var activeSessionId = -1L
@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
         binding.castSurfaceView.holder.addCallback(this)
+        currentPin = loadOrCreatePersistentPin()
         setupStandbyButtons()
         setupReversePointerInput()
         setupBackNavigation()
@@ -127,6 +128,24 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         refreshNetworkAndBroadcast()
         registerNetworkMonitor()
         checkForTvUpdate(manual = false)
+    }
+
+    private fun loadOrCreatePersistentPin(): String {
+        val prefs = getSharedPreferences(TV_PREFS_NAME, MODE_PRIVATE)
+        val saved = prefs.getString(KEY_TV_PIN, "").orEmpty()
+        if (saved.length == 6 && saved.all { it.isDigit() }) {
+            return saved
+        }
+        val fresh = NetworkUtils.generateSixDigitPin()
+        prefs.edit().putString(KEY_TV_PIN, fresh).apply()
+        return fresh
+    }
+
+    private fun savePersistentPin(pin: String) {
+        getSharedPreferences(TV_PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TV_PIN, pin)
+            .apply()
     }
 
     override fun onResume() {
@@ -156,6 +175,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
 
         binding.btnRefreshPin.setOnClickListener {
             currentPin = NetworkUtils.generateSixDigitPin()
+            savePersistentPin(currentPin)
             updatePinDisplay()
             receiverServer.updatePin(currentPin)
             refreshNetworkAndBroadcast()
@@ -620,5 +640,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
 
     companion object {
         private const val DOUBLE_BACK_WINDOW_MS = 2_000L
+        private const val TV_PREFS_NAME = "siconnect_tv_prefs"
+        private const val KEY_TV_PIN = "persistent_pin"
     }
 }

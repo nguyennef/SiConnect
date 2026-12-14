@@ -817,26 +817,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchVoiceCommandRecognition() {
-        val isReady = if (useBluetoothRemote) {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && btHidController?.isConnected() == true
-        } else {
-            atvRemoteClient.isConnected()
-        }
-        if (!isReady) {
-            Toast.makeText(this, "Hãy kết nối Bluetooth hoặc Wi-Fi với TV trước khi dùng giọng nói", Toast.LENGTH_SHORT).show()
-            return
-        }
-
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói: Mở YouTube, Mở TV360, Tìm phim, Tăng âm lượng...")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói: Mở YouTube, Mở TV360, Tìm phim, Kênh 5, Tăng âm lượng...")
         }
         try {
             voiceRecognitionLauncher.launch(intent)
         } catch (_: Exception) {
-            // Fallback: trigger TV's native Voice Assistant directly if phone lacks speech recognizer
-            triggerDirectTvVoiceAssist()
+            Toast.makeText(
+                this,
+                "Điện thoại chưa bật Google Speech Recognition — nhấn giữ nút Giọng nói để bật Mic của TV",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -849,7 +842,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 ctrl.sendConsumerKey(BluetoothHidRemoteController.CONSUMER_VOICE_COMMAND)
-                Toast.makeText(this, "Đã kích hoạt Trợ lý giọng nói trên TV", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Đã bật Mic của TV Box — hãy nói vào remote/mic TV", Toast.LENGTH_SHORT).show()
             }
         } else {
             if (!atvRemoteClient.isConnected()) {
@@ -857,13 +850,25 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_VOICE_ASSIST)
-            Toast.makeText(this, "Đã kích hoạt Trợ lý giọng nói trên TV", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Đã bật Mic của TV Box — hãy nói vào remote/mic TV", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun isRemoteConnected(): Boolean {
+        return if (useBluetoothRemote) {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && btHidController?.isConnected() == true
+        } else {
+            atvRemoteClient.isConnected()
         }
     }
 
     private fun handleSpokenVoiceCommand(spoken: String) {
         when (val cmd = VoiceCommandProcessor.parse(spoken)) {
             is ParsedVoiceCommand.NavKey -> {
+                if (!isRemoteConnected()) {
+                    Toast.makeText(this, "Hãy kết nối Bluetooth với TV Box để điều khiển phím", Toast.LENGTH_SHORT).show()
+                    return
+                }
                 val action = when (cmd.key) {
                     ParsedVoiceCommand.KeyType.HOME -> RemoteAction.HOME
                     ParsedVoiceCommand.KeyType.BACK -> RemoteAction.BACK
@@ -879,13 +884,18 @@ class MainActivity : AppCompatActivity() {
             }
             is ParsedVoiceCommand.SwitchTvChannel -> {
                 // Context-aware TV app channel switching: stays inside the active TV app!
+                // Never sends CONSUMER_SEARCH (0x0221) so TV never pops up Google Voice listening.
+                if (!isRemoteConnected()) {
+                    Toast.makeText(this, "Hãy kết nối Bluetooth với TV Box để chuyển kênh", Toast.LENGTH_SHORT).show()
+                    return
+                }
                 Toast.makeText(this, "Trong app TV: ${cmd.displayLabel}", Toast.LENGTH_SHORT).show()
                 if (useBluetoothRemote) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         if (cmd.channelDigits != null) {
                             btHidController?.sendChannelDigits(cmd.channelDigits)
                         } else {
-                            btHidController?.sendSearchAndSubmit(cmd.channelName)
+                            btHidController?.sendAsciiText(cmd.channelName, pressEnterAfter = true)
                         }
                     }
                 } else {
@@ -893,15 +903,14 @@ class MainActivity : AppCompatActivity() {
                         atvRemoteClient.sendText(cmd.channelDigits)
                         atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_ENTER)
                     } else {
-                        atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_SEARCH)
                         atvRemoteClient.sendText(cmd.channelName)
                         atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_ENTER)
                     }
                 }
             }
             is ParsedVoiceCommand.LaunchApp -> {
-                Toast.makeText(this, cmd.displayLabel, Toast.LENGTH_SHORT).show()
-                if (!useBluetoothRemote && !cmd.appLinkUrl.isNullOrBlank()) {
+                if (!useBluetoothRemote && !cmd.appLinkUrl.isNullOrBlank() && atvRemoteClient.isConnected()) {
+                    Toast.makeText(this, cmd.displayLabel, Toast.LENGTH_SHORT).show()
                     atvRemoteClient.launchAppLink(cmd.appLinkUrl)
                     return
                 }
@@ -913,21 +922,24 @@ class MainActivity : AppCompatActivity() {
                     }
                     val query = if (cmd.appKeyword == "youtube") "" else cmd.appKeyword
                     val launchedViaLan = trySendQuickLanCommand(action, query)
-                    if (!launchedViaLan) {
-                        if (useBluetoothRemote && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            btHidController?.sendSearchAndSubmit(cmd.appKeyword)
-                        } else if (atvRemoteClient.isConnected()) {
-                            atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_SEARCH)
-                            atvRemoteClient.sendText(cmd.appKeyword)
-                            atvRemoteClient.sendKey(AndroidTvRemoteClient.KEYCODE_ENTER)
+                    if (launchedViaLan) {
+                        Toast.makeText(this@MainActivity, "${cmd.displayLabel} trên TV", Toast.LENGTH_SHORT).show()
+                    } else {
+                        if (useBluetoothRemote && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && btHidController?.isConnected() == true) {
+                            btHidController?.sendAsciiText(cmd.appKeyword, pressEnterAfter = true)
                         }
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Không tìm thấy SiConnect TV trong mạng LAN — mở app SiConnect TV trên TV Box để tự động mở ${cmd.displayLabel}",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
             is ParsedVoiceCommand.YouTubeSearch -> {
-                // Outside TV app video search -> open YouTube directly with the search query!
-                Toast.makeText(this, "Mở YouTube tìm: \"${cmd.originalQuery}\"", Toast.LENGTH_SHORT).show()
+                // Outside TV app video search -> open YouTube directly on TV with the search query!
                 if (!useBluetoothRemote && atvRemoteClient.isConnected()) {
+                    Toast.makeText(this, "Mở YouTube tìm: \"${cmd.originalQuery}\"", Toast.LENGTH_SHORT).show()
                     atvRemoteClient.launchAppLink(cmd.youtubeUrl)
                     return
                 }
@@ -936,8 +948,22 @@ class MainActivity : AppCompatActivity() {
                         ControlMessage.ACTION_OPEN_YOUTUBE,
                         cmd.originalQuery
                     )
-                    if (!launchedViaLan && useBluetoothRemote && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        btHidController?.sendSearchAndSubmit(cmd.asciiQuery)
+                    if (launchedViaLan) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Đã mở YouTube tìm: \"${cmd.originalQuery}\"",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        if (useBluetoothRemote && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && btHidController?.isConnected() == true) {
+                            // Pure keyboard typing into an already-focused TV search box (never triggers 0x0221 TV mic!)
+                            btHidController?.sendAsciiText(cmd.asciiQuery, pressEnterAfter = true)
+                        }
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Đã nhập \"${cmd.originalQuery}\" (mở app SiConnect TV trên TV Box để tự động mở YouTube trực tiếp)",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
@@ -947,62 +973,115 @@ class MainActivity : AppCompatActivity() {
     /**
      * Sends a fast PIN-authenticated control-only command over LAN to SiConnect TV (:receiver)
      * so the TV Box can directly open YouTube search or any installed TV app without leaving Bluetooth mode.
+     * Automatically discovers the TV's current IP/PIN via mDNS if the saved PIN is missing or outdated.
      */
-    private suspend fun trySendQuickLanCommand(action: String, query: String): Boolean =
-        withContext(Dispatchers.IO) {
+    private suspend fun trySendQuickLanCommand(action: String, query: String): Boolean {
+        val uiIp = binding.etRemoteTvIp.text?.toString()?.trim().orEmpty()
+        val uiPin = binding.etPin.text?.toString()?.trim().orEmpty()
+        val cachedIp = resolvedHostIp
+        val cachedPin = resolvedPin
+        val cachedPort = resolvedPort
+
+        val result = withContext(Dispatchers.IO) {
             val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            val ip = resolvedHostIp.ifBlank {
-                binding.etRemoteTvIp.text?.toString()?.trim().orEmpty()
-            }.ifBlank {
+            val savedIp = cachedIp.ifBlank { uiIp }.ifBlank {
                 prefs.getString(KEY_LAST_TV_IP, "").orEmpty()
             }
-            val pin = resolvedPin.ifBlank {
-                binding.etPin.text?.toString()?.trim().orEmpty()
-            }.ifBlank {
+            val savedPin = cachedPin.ifBlank { uiPin }.ifBlank {
                 prefs.getString(KEY_LAST_TV_PIN, "").orEmpty()
             }
-            val port = if (resolvedPort in 1..65535) resolvedPort else prefs.getInt(KEY_LAST_TV_PORT, SiConnectConfig.DEFAULT_TCP_PORT)
-            if (ip.isBlank() || pin.length != 6) return@withContext false
+            val savedPort = if (cachedPort in 1..65535) {
+                cachedPort
+            } else {
+                prefs.getInt(KEY_LAST_TV_PORT, SiConnectConfig.DEFAULT_TCP_PORT)
+            }
 
-            val sock = Socket()
-            try {
-                sock.tcpNoDelay = true
-                sock.connect(InetSocketAddress(ip, port), 1_200)
-                sock.soTimeout = 1_500
-                val writer = PacketWriter(sock.getOutputStream())
-                val reader = PacketReader(sock.getInputStream())
-
-                val req = HandshakeRequest(
-                    pin = pin,
-                    deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
-                    networkMode = NetworkMode.LAN,
-                    videoEnabled = false,
-                    audioEnabled = false,
-                    remoteControlEnabled = false,
-                    videoWidth = 0,
-                    videoHeight = 0,
-                    videoFps = 0,
-                    audioSampleRate = 0,
-                    audioChannels = 0
-                )
-                writer.writePacket(PacketType.HANDSHAKE, NetworkUtils.nowMicros(), req.toBytes())
-                val respPkt = reader.readPacketOrNull() ?: return@withContext false
-                if (respPkt.type != PacketType.HANDSHAKE) return@withContext false
-                val resp = HandshakeResponse.fromBytes(respPkt.payload)
-                if (!resp.accepted) return@withContext false
-
-                val cmd = ControlMessage(action = action, reason = query)
-                writer.writePacket(PacketType.CONTROL, NetworkUtils.nowMicros(), cmd.toBytes())
-                true
-            } catch (_: Exception) {
-                false
-            } finally {
-                try {
-                    sock.close()
-                } catch (_: Exception) {
+            // 1. Fast path: use cached/known TV IP + PIN directly
+            if (savedIp.isNotBlank() && savedPin.length == 6) {
+                if (sendLanQuickControlPacket(savedIp, savedPort, savedPin, action, query)) {
+                    return@withContext Triple(true, null as String?, null as Pair<Int, String>?)
                 }
             }
+
+            // 2. Auto-discover SiConnect TV on LAN via mDNS (_lowlatencycast._tcp) to pick up current IP & PIN
+            val discovered = try {
+                nsdDiscoveryHelper.findAnyTv(timeoutMs = 2_500L)
+            } catch (_: Exception) {
+                null
+            } ?: return@withContext Triple(false, null as String?, null as Pair<Int, String>?)
+
+            val sent = sendLanQuickControlPacket(
+                discovered.hostIp,
+                discovered.port,
+                discovered.pin,
+                action,
+                query
+            )
+            Triple(sent, discovered.hostIp, discovered.port to discovered.pin)
         }
+
+        val discoveredIp = result.second
+        val discoveredPortPin = result.third
+        if (discoveredIp != null && discoveredPortPin != null) {
+            resolvedHostIp = discoveredIp
+            resolvedPort = discoveredPortPin.first
+            resolvedPin = discoveredPortPin.second
+            saveLastTvPairing(discoveredIp, discoveredPortPin.first, discoveredPortPin.second)
+        }
+        return result.first
+    }
+
+    private fun sendLanQuickControlPacket(
+        ip: String,
+        port: Int,
+        pin: String,
+        action: String,
+        query: String
+    ): Boolean {
+        val sock = Socket()
+        return try {
+            sock.tcpNoDelay = true
+            sock.connect(InetSocketAddress(ip, port), 1_200)
+            sock.soTimeout = 1_500
+            val writer = PacketWriter(sock.getOutputStream())
+            val reader = PacketReader(sock.getInputStream())
+
+            val req = HandshakeRequest(
+                pin = pin,
+                deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
+                networkMode = NetworkMode.LAN,
+                videoEnabled = false,
+                audioEnabled = false,
+                remoteControlEnabled = false,
+                videoWidth = 0,
+                videoHeight = 0,
+                videoFps = 0,
+                audioSampleRate = 0,
+                audioChannels = 0
+            )
+            writer.writePacket(PacketType.HANDSHAKE, NetworkUtils.nowMicros(), req.toBytes())
+            val respPkt = reader.readPacketOrNull() ?: return false
+            if (respPkt.type != PacketType.HANDSHAKE) return false
+            val resp = HandshakeResponse.fromBytes(respPkt.payload)
+            if (!resp.accepted) return false
+
+            val cmd = ControlMessage(action = action, reason = query)
+            writer.writePacket(PacketType.CONTROL, NetworkUtils.nowMicros(), cmd.toBytes())
+            try {
+                sock.shutdownOutput()
+                reader.readPacketOrNull()
+            } catch (_: Exception) {
+            }
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                sock.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupDraggableRemoteCapsule() {

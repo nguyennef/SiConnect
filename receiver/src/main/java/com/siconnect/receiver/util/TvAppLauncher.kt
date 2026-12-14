@@ -1,5 +1,6 @@
 package com.siconnect.receiver.util
 
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -51,10 +52,22 @@ object TvAppLauncher {
             return startSafely(context, webIntent)
         }
 
+        // 1. Prefer official Android TV ACTION_SEARCH intent on YouTube TV / SmartTube
+        for (pkg in YOUTUBE_PACKAGES) {
+            if (isPackageInstalled(context, pkg)) {
+                val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(pkg)
+                    putExtra(SearchManager.QUERY, cleanQuery)
+                }
+                if (searchIntent.resolveActivity(pm) != null && startSafely(context, searchIntent)) {
+                    return true
+                }
+            }
+        }
+
+        // 2. Fallback: ACTION_VIEW search URL targeted to installed YouTube package
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
         val uri = Uri.parse("https://www.youtube.com/results?search_query=$encoded")
-
-        // Prefer installed YouTube TV / SmartTube directly so Android doesn't prompt a chooser
         for (pkg in YOUTUBE_PACKAGES) {
             if (isPackageInstalled(context, pkg)) {
                 val targeted = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -66,7 +79,7 @@ object TvAppLauncher {
             }
         }
 
-        // Fallback generic ACTION_VIEW
+        // 3. Generic ACTION_VIEW fallback
         return startSafely(context, Intent(Intent.ACTION_VIEW, uri))
     }
 

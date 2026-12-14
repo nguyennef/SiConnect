@@ -36,8 +36,18 @@ class NsdDiscoveryHelper(context: Context) {
         }
     }
 
+    /**
+     * Automatically discovers the first active SiConnect TV receiver on the local network
+     * along with its current IP, TCP port, and 6-digit PIN.
+     */
+    suspend fun findAnyTv(timeoutMs: Long = 2_500L): DiscoveredTv? {
+        return withTimeoutOrNull(timeoutMs) {
+            discoverSingleMatch(targetPin = null)
+        }
+    }
+
     @Suppress("DEPRECATION")
-    private suspend fun discoverSingleMatch(targetPin: String): DiscoveredTv? =
+    private suspend fun discoverSingleMatch(targetPin: String?): DiscoveredTv? =
         suspendCancellableCoroutine { continuation ->
             val finished = AtomicBoolean(false)
             val resolveLock = Any()
@@ -102,10 +112,18 @@ class NsdDiscoveryHelper(context: Context) {
                             val namePin = serviceName
                                 .removePrefix(SiConnectConfig.NSD_SERVICE_NAME_PREFIX)
                                 .take(6)
-                            val matchedPin = when {
-                                attrPin == targetPin -> attrPin
-                                namePin == targetPin -> namePin
-                                else -> null
+                            val matchedPin = if (targetPin == null) {
+                                when {
+                                    attrPin != null && attrPin.length == 6 && attrPin.all { it.isDigit() } -> attrPin
+                                    namePin.length == 6 && namePin.all { it.isDigit() } -> namePin
+                                    else -> null
+                                }
+                            } else {
+                                when {
+                                    attrPin == targetPin -> attrPin
+                                    namePin == targetPin -> namePin
+                                    else -> null
+                                }
                             }
 
                             val host = resolved.host
@@ -164,7 +182,7 @@ class NsdDiscoveryHelper(context: Context) {
                     }
                     synchronized(resolveLock) {
                         // Prioritize services whose name already contains the target PIN
-                        if (serviceInfo.serviceName.orEmpty().contains(targetPin)) {
+                        if (targetPin != null && serviceInfo.serviceName.orEmpty().contains(targetPin)) {
                             pendingQueue.addFirst(serviceInfo)
                         } else {
                             pendingQueue.addLast(serviceInfo)

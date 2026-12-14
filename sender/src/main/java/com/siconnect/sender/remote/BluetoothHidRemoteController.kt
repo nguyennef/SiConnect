@@ -321,51 +321,10 @@ class BluetoothHidRemoteController(
     }
 
     /**
-     * Triggers Android TV Search (AC Search 0x0221), waits briefly for the search box to open,
-     * types the ASCII query, and presses Enter — works on any TV Box over Bluetooth HID!
-     */
-    @SuppressLint("MissingPermission")
-    fun sendSearchAndSubmit(asciiQuery: String) {
-        val host = connectedHost ?: return
-        val proxy = hidDevice ?: return
-        executor.execute {
-            try {
-                // 1. Open TV Search (Consumer AC Search = 0x0221)
-                val down = byteArrayOf(
-                    (CONSUMER_SEARCH and 0xFF).toByte(),
-                    ((CONSUMER_SEARCH ushr 8) and 0xFF).toByte()
-                )
-                proxy.sendReport(host, REPORT_ID_CONSUMER, down)
-                Thread.sleep(28)
-                proxy.sendReport(host, REPORT_ID_CONSUMER, byteArrayOf(0, 0))
-                if (asciiQuery.isBlank()) return@execute
-
-                // 2. Wait for Android TV search input bar to gain focus
-                Thread.sleep(550)
-
-                // 3. Type query characters
-                for (ch in asciiQuery) {
-                    val mapping = charToHidUsage(ch) ?: continue
-                    val kDown = byteArrayOf(mapping.first.toByte(), 0, mapping.second.toByte(), 0, 0, 0, 0, 0)
-                    proxy.sendReport(host, REPORT_ID_KEYBOARD, kDown)
-                    Thread.sleep(16)
-                    proxy.sendReport(host, REPORT_ID_KEYBOARD, ByteArray(8))
-                    Thread.sleep(16)
-                }
-
-                // 4. Press Enter to launch / search
-                Thread.sleep(120)
-                proxy.sendReport(host, REPORT_ID_KEYBOARD, byteArrayOf(0, 0, KEY_ENTER.toByte(), 0, 0, 0, 0, 0))
-                Thread.sleep(24)
-                proxy.sendReport(host, REPORT_ID_KEYBOARD, ByteArray(8))
-            } catch (e: Exception) {
-                Log.w(TAG, "sendSearchAndSubmit failed: ${e.message}")
-            }
-        }
-    }
-
-    /**
      * Types an ASCII string via USB HID keyboard keystrokes and optionally presses Enter.
+     * Note: We intentionally do NOT send CONSUMER_SEARCH (0x0221) before typing, because
+     * Android TV / TV360 maps 0x0221 to Google Assistant voice listening ("Hãy nói..."),
+     * which conflicts with phone-side speech recognition.
      */
     @SuppressLint("MissingPermission")
     fun sendAsciiText(text: String, pressEnterAfter: Boolean = false) {
