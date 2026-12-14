@@ -311,6 +311,16 @@ class BluetoothHidRemoteController(
     }
 
     /**
+     * Sends numeric channel digits (e.g. "5", "12") followed by Enter directly to the active TV app.
+     */
+    @SuppressLint("MissingPermission")
+    fun sendChannelDigits(digits: String) {
+        val clean = digits.filter { it.isDigit() }
+        if (clean.isEmpty()) return
+        sendAsciiText(clean, pressEnterAfter = true)
+    }
+
+    /**
      * Triggers Android TV Search (AC Search 0x0221), waits briefly for the search box to open,
      * types the ASCII query, and presses Enter — works on any TV Box over Bluetooth HID!
      */

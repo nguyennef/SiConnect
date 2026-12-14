@@ -55,6 +55,7 @@ class ReceiverServer(
         fun onVideoConfig(csdBytes: ByteArray, timestampUs: Long)
         fun onVideoFrame(frameBytes: ByteArray, timestampUs: Long)
         fun onAudioFrame(pcmBytes: ByteArray, timestampUs: Long)
+        fun onQuickLaunchCommand(action: String, query: String)
         fun onSessionEnded(sessionId: Long, reason: String)
     }
 
@@ -245,6 +246,21 @@ class ReceiverServer(
                     receiverName = Build.MODEL
                 ).toBytes()
             )
+
+            // Control-only quick command session (e.g. voice open YouTube / launch TV app)
+            // Does not replace or interrupt an active casting session.
+            if (!request.videoEnabled && !request.audioEnabled) {
+                val cmdPacket = reader.readPacketOrNull()
+                if (cmdPacket != null && cmdPacket.type == PacketType.CONTROL) {
+                    val msg = ControlMessage.fromBytes(cmdPacket.payload)
+                    if (msg.action == ControlMessage.ACTION_OPEN_YOUTUBE ||
+                        msg.action == ControlMessage.ACTION_LAUNCH_APP
+                    ) {
+                        listener.onQuickLaunchCommand(msg.action, msg.reason)
+                    }
+                }
+                return
+            }
 
             val newSessionId = sessionIdGen.incrementAndGet()
             session = TcpSession(newSessionId, socket, writer, request.remoteControlEnabled)

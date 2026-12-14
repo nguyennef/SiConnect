@@ -150,6 +150,8 @@ data class ControlMessage(
         const val ACTION_VIDEO_FORMAT = "video_format"
         const val ACTION_REQUEST_KEYFRAME = "request_keyframe"
         const val ACTION_DISCONNECT = "disconnect"
+        const val ACTION_LAUNCH_APP = "launch_app"
+        const val ACTION_OPEN_YOUTUBE = "open_youtube"
 
         fun fromBytes(bytes: ByteArray): ControlMessage {
             val json = JSONObject(String(bytes, StandardCharsets.UTF_8))

@@ -34,8 +34,10 @@ import com.siconnect.receiver.media.VideoDecoder
 import com.siconnect.receiver.network.NsdAdvertiser
 import com.siconnect.receiver.network.ReceiverServer
 import com.siconnect.receiver.util.QrCodeGenerator
+import com.siconnect.receiver.util.TvAppLauncher
 import com.siconnect.shared.AppUpdater
 import com.siconnect.shared.AppVariant
+import com.siconnect.shared.ControlMessage
 import com.siconnect.shared.HandshakeRequest
 import com.siconnect.shared.NetworkUtils
 import com.siconnect.shared.QrPayload
@@ -597,6 +599,15 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
 
     override fun onAudioFrame(pcmBytes: ByteArray, timestampUs: Long) {
         audioPlayer.writePcm(pcmBytes)
+    }
+
+    override fun onQuickLaunchCommand(action: String, query: String) {
+        runOnUiThread {
+            when (action) {
+                ControlMessage.ACTION_OPEN_YOUTUBE -> TvAppLauncher.openYouTube(this, query)
+                ControlMessage.ACTION_LAUNCH_APP -> TvAppLauncher.launchAppByName(this, query)
+            }
+        }
     }
 
     override fun onSessionEnded(sessionId: Long, reason: String) {
