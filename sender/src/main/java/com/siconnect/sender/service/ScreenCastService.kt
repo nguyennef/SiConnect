@@ -19,6 +19,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
+import com.siconnect.sender.BuildConfig
 import com.siconnect.sender.MainActivity
 import com.siconnect.sender.R
 import com.siconnect.sender.accessibility.SiConnectAccessibilityService
@@ -261,7 +262,7 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
     override fun onIncomingPacket(packet: Packet) {
         when (packet.type) {
             PacketType.TOUCH_EVENT -> {
-                if (config?.remoteControlEnabled == true) {
+                if (BuildConfig.REMOTE_CONTROL_SUPPORTED && config?.remoteControlEnabled == true) {
                     val event = TouchEventPayload.fromBytes(packet.payload) ?: return
                     SiConnectAccessibilityService.dispatchFromTv(event)
                 }

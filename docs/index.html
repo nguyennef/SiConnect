@@ -55,6 +55,7 @@
     }
 
     h1 {
+      font-size: 3rem;
       font-size: clamp(2.4rem, 6vw, 4rem);
       font-weight: 900;
       letter-spacing: -0.02em;
@@ -63,6 +64,7 @@
 
     .subtitle {
       margin-top: 14px;
+      font-size: 1.25rem;
       font-size: clamp(1.1rem, 2.4vw, 1.45rem);
       color: var(--muted);
       line-height: 1.5;
@@ -109,9 +111,15 @@
     }
 
     .btn-title {
+      font-size: 1.65rem;
       font-size: clamp(1.45rem, 3vw, 1.9rem);
       font-weight: 900;
       letter-spacing: 0.02em;
+    }
+
+    .btn-sub {
+      font-size: 0.96rem;
+      color: rgba(255, 255, 255, 0.88);
     }
 
     .btn-file {
@@ -121,6 +129,39 @@
       padding: 6px 14px;
       border-radius: 10px;
       color: #e2e8f0;
+    }
+
+    .extra-edition {
+      margin-top: 18px;
+      font-size: 0.98rem;
+      color: var(--muted);
+    }
+
+    .extra-edition a {
+      color: #7dd3fc;
+      text-decoration: underline;
+      font-weight: 600;
+    }
+
+    .play-protect-tip {
+      margin-top: 28px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      border-radius: 18px;
+      padding: 18px 24px;
+      text-align: left;
+    }
+
+    .play-protect-tip h2 {
+      font-size: 1.12rem;
+      color: #fcd34d;
+      margin-bottom: 8px;
+    }
+
+    .play-protect-tip p {
+      color: #e2e8f0;
+      font-size: 1.02rem;
+      line-height: 1.65;
     }
 
     .guide {
@@ -174,6 +215,7 @@
         autofocus
       >
         <span class="btn-title">TẢI APP CHO TV BOX</span>
+        <span class="btn-sub">Android TV / TV Box</span>
         <span class="btn-file">tvbox-receiver.apk</span>
       </a>
 
@@ -183,8 +225,25 @@
         href="https://github.com/nguyennef/SiConnect/releases/latest/download/mobile-sender.apk"
       >
         <span class="btn-title">TẢI APP CHO ĐIỆN THOẠI</span>
+        <span class="btn-sub">Bản tiêu chuẩn • Khuyến nghị</span>
         <span class="btn-file">mobile-sender.apk</span>
       </a>
+    </section>
+
+    <p class="extra-edition">
+      Cần dùng chuột trên TV điều khiển ngược điện thoại?
+      <a
+        id="btnPhoneRemoteDownload"
+        href="https://github.com/nguyennef/SiConnect/releases/latest/download/mobile-sender-remote.apk"
+      >Tải bản mở rộng có Trợ năng (mobile-sender-remote.apk)</a>
+    </p>
+
+    <section class="play-protect-tip">
+      <h2>Lưu ý khi cài file APK ngoài Google Play</h2>
+      <p>
+        Nếu thiết bị hiện thông báo <strong>Google Play Protect</strong>, bạn <strong>không cần tắt Play Protect</strong> — chỉ cần bấm
+        <strong>Chi tiết khác (More details)</strong> → chọn <strong>Vẫn cài đặt (Install anyway)</strong> để hoàn tất cài đặt.
+      </p>
     </section>
 
     <section class="guide">
@@ -216,6 +275,7 @@
 
         document.getElementById("btnTvDownload").href = baseRelease + "tvbox-receiver.apk";
         document.getElementById("btnPhoneDownload").href = baseRelease + "mobile-sender.apk";
+        document.getElementById("btnPhoneRemoteDownload").href = baseRelease + "mobile-sender-remote.apk";
         document.getElementById("repoReleasesLink").href =
           "https://github.com/" + owner + "/" + repo + "/releases";
       }

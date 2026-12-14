@@ -76,11 +76,11 @@ jobs:
             } >> "$GITHUB_ENV"
           fi
 
-      - name: Build release APKs (:sender and :receiver)
+      - name: Build release APKs (:sender standard & remote, :receiver)
         shell: bash
         run: |
           set -o pipefail
-          gradle :sender:assembleRelease :receiver:assembleRelease --no-daemon 2>&1 | tee gradle-build.log || {
+          gradle :sender:assembleStandardRelease :sender:assembleRemoteRelease :receiver:assembleRelease --no-daemon 2>&1 | tee gradle-build.log || {
             echo "### Gradle Build Error" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             tail -n 100 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
@@ -95,15 +95,17 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-apks
-          SENDER_APK=$(find sender/build/outputs/apk/release -name "*.apk" | head -n 1)
+          SENDER_STD_APK=$(find sender/build/outputs/apk/standard/release -name "*.apk" | head -n 1)
+          SENDER_REMOTE_APK=$(find sender/build/outputs/apk/remote/release -name "*.apk" | head -n 1)
           RECEIVER_APK=$(find receiver/build/outputs/apk/release -name "*.apk" | head -n 1)
 
-          if [ -z "$SENDER_APK" ] || [ -z "$RECEIVER_APK" ]; then
+          if [ -z "$SENDER_STD_APK" ] || [ -z "$SENDER_REMOTE_APK" ] || [ -z "$RECEIVER_APK" ]; then
             echo "ERROR: Built APK files not found!"
             exit 1
           fi
 
-          cp "$SENDER_APK" release-apks/mobile-sender.apk
+          cp "$SENDER_STD_APK" release-apks/mobile-sender.apk
+          cp "$SENDER_REMOTE_APK" release-apks/mobile-sender-remote.apk
           cp "$RECEIVER_APK" release-apks/tvbox-receiver.apk
           ls -lh release-apks/
 
@@ -113,6 +115,7 @@ jobs:
           name: siconnect-apks
           path: |
             release-apks/mobile-sender.apk
+            release-apks/mobile-sender-remote.apk
             release-apks/tvbox-receiver.apk
 
       - name: Publish GitHub Release with direct APK downloads
@@ -123,12 +126,14 @@ jobs:
           body: |
             ## SiConnect — Trình chiếu màn hình độ trễ siêu thấp
 
-            Tải trực tiếp 2 tệp APK cài đặt sẵn chữ ký:
+            Tải trực tiếp các tệp APK đã ký sẵn:
             - **Android TV / TV Box:** `tvbox-receiver.apk`
-            - **Điện thoại Android:** `mobile-sender.apk`
+            - **Điện thoại Android (Bản tiêu chuẩn — khuyến nghị, không dùng quyền Trợ năng):** `mobile-sender.apk`
+            - **Điện thoại Android (Bản mở rộng có điều khiển ngược từ chuột TV):** `mobile-sender-remote.apk`
 
             *(Tự động đóng gói bởi GitHub Actions từ commit `${{ github.sha }}`)*
           make_latest: true
           files: |
             release-apks/mobile-sender.apk
+            release-apks/mobile-sender-remote.apk
             release-apks/tvbox-receiver.apk

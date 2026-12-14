@@ -31,14 +31,17 @@ SiConnect/
 Yêu cầu **JDK 17** và **Android SDK (API 35)** (hoặc mở trực tiếp thư mục `SiConnect` bằng **Android Studio**):
 
 ```bash
-gradle :sender:assembleRelease :receiver:assembleRelease
+gradle :sender:assembleStandardRelease :sender:assembleRemoteRelease :receiver:assembleRelease
 ```
 
 File APK xuất ra tại:
-- `sender/build/outputs/apk/release/sender-release.apk`
+- `sender/build/outputs/apk/standard/release/sender-standard-release.apk` *(Bản tiêu chuẩn không dùng quyền Trợ năng — khuyến nghị)*
+- `sender/build/outputs/apk/remote/release/sender-remote-release.apk` *(Bản mở rộng hỗ trợ điều khiển ngược từ chuột TV)*
 - `receiver/build/outputs/apk/release/receiver-release.apk`
 
-> Mặc định bản `release` tự động dùng `debug` signing key để cài đặt ngay mà không báo lỗi chữ ký. Khi phát hành production trên GitHub Actions, bạn có thể thêm 4 GitHub Secrets tùy chọn: `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`.
+> **Cố định chữ ký APK (giảm cảnh báo Play Protect & cho phép cập nhật đè):**
+> Thêm 4 GitHub Secrets vào **Settings → Secrets and variables → Actions**:
+> `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`.
 
 ---
 

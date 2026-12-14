@@ -41,8 +41,23 @@ android {
         }
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            buildConfigField("boolean", "REMOTE_CONTROL_SUPPORTED", "false")
+        }
+        create("remote") {
+            dimension = "edition"
+            applicationIdSuffix = ".remote"
+            versionNameSuffix = "-remote"
+            buildConfigField("boolean", "REMOTE_CONTROL_SUPPORTED", "true")
+        }
+    }
+
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 
     compileOptions {

@@ -233,12 +233,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Smart Accessibility permission flow: ONLY prompt when user turns ON Remote Control
-        binding.switchRemoteControl.setOnCheckedChangeListener { _, isChecked ->
-            if (!isChecked) return@setOnCheckedChangeListener
-            if (!SiConnectAccessibilityService.isServiceEnabled(this)) {
-                binding.switchRemoteControl.isChecked = false
-                showAccessibilityPermissionDialog()
+        // Smart Accessibility permission flow: ONLY available in the 'remote' edition
+        if (!BuildConfig.REMOTE_CONTROL_SUPPORTED) {
+            binding.rowRemoteControl.visibility = View.GONE
+            binding.switchRemoteControl.isChecked = false
+        } else {
+            binding.switchRemoteControl.setOnCheckedChangeListener { _, isChecked ->
+                if (!isChecked) return@setOnCheckedChangeListener
+                if (!SiConnectAccessibilityService.isServiceEnabled(this)) {
+                    binding.switchRemoteControl.isChecked = false
+                    showAccessibilityPermissionDialog()
+                }
             }
         }
     }
@@ -279,7 +284,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val remoteOn = binding.switchRemoteControl.isChecked &&
+        val remoteOn = BuildConfig.REMOTE_CONTROL_SUPPORTED &&
+            binding.switchRemoteControl.isChecked &&
             SiConnectAccessibilityService.isServiceEnabled(this)
 
         val relayUrl = binding.etRelayUrl.text?.toString()?.trim()
