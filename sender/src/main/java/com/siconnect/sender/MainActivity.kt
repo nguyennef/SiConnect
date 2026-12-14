@@ -25,6 +25,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -152,6 +154,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        // Prevent status bar / camera cutout / navigation bar overlap on Android 15+ edge-to-edge
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         nsdDiscoveryHelper = NsdDiscoveryHelper(this)
         atvDiscoveryHelper = AndroidTvDiscoveryHelper(this)
@@ -497,7 +506,7 @@ class MainActivity : AppCompatActivity() {
     // ==================== REMOTE TV (WI-FI ATV v2 + BLUETOOTH HID) ====================
 
     private fun initRemoteControllers() {
-        atvRemoteClient = AndroidTvRemoteClient(object : AndroidTvRemoteClient.Listener {
+        atvRemoteClient = AndroidTvRemoteClient(this, object : AndroidTvRemoteClient.Listener {
             override fun onStatusChanged(connected: Boolean, message: String) {
                 runOnUiThread {
                     if (!useBluetoothRemote) {

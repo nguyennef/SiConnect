@@ -59,6 +59,7 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
     private var currentPin: String = NetworkUtils.generateSixDigitPin()
     private var currentIp: String? = null
     private var isCasting = false
+    private var activeSessionId = -1L
     private var remoteControlActive = false
     private var relayActive = false
     private var relayUrl = SiConnectConfig.DEFAULT_RELAY_URL
@@ -95,11 +96,18 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
 
         binding.tvDeviceName.text = "${Build.MANUFACTURER} ${Build.MODEL} • v${BuildConfig.VERSION_NAME}"
 
-        videoDecoder = VideoDecoder { width, height ->
-            runOnUiThread {
-                binding.castSurfaceView.setVideoSize(width, height)
+        videoDecoder = VideoDecoder(
+            onVideoSizeChanged = { width, height ->
+                runOnUiThread {
+                    binding.castSurfaceView.setVideoSize(width, height)
+                }
+            },
+            onRequestKeyFrame = {
+                if (::receiverServer.isInitialized) {
+                    receiverServer.requestKeyFrame()
+                }
             }
-        }
+        )
         audioPlayer = AudioPlayer()
         nsdAdvertiser = NsdAdvertiser(this) { _, status ->
             runOnUiThread { binding.tvMdnsStatus.text = status }
@@ -444,7 +452,8 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         }
     }
 
-    private fun enterCastingUi(request: HandshakeRequest) {
+    private fun enterCastingUi(sessionId: Long, request: HandshakeRequest) {
+        activeSessionId = sessionId
         isCasting = true
         remoteControlActive = request.remoteControlEnabled
         lastBackPressMs = 0L
@@ -456,7 +465,11 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
             binding.castSurfaceView.visibility = View.VISIBLE
             binding.audioOnlyOverlay.visibility = View.GONE
             binding.castSurfaceView.setVideoSize(request.videoWidth, request.videoHeight)
-            videoDecoder.configureFormat(request.videoWidth, request.videoHeight)
+            val existingSurface = binding.castSurfaceView.holder.surface
+            if (existingSurface != null && existingSurface.isValid) {
+                videoDecoder.attachSurface(existingSurface)
+            }
+            receiverServer.requestKeyFrame()
         } else {
             binding.castSurfaceView.visibility = View.GONE
             binding.audioOnlyOverlay.visibility = View.VISIBLE
@@ -480,9 +493,10 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
 
     private fun exitCastingUi() {
         isCasting = false
+        activeSessionId = -1L
         remoteControlActive = false
         audioPlayer.stop()
-        videoDecoder.release()
+        videoDecoder.resetSession()
 
         binding.castContainer.visibility = View.GONE
         binding.standbyContainer.visibility = View.VISIBLE
@@ -547,8 +561,13 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         }
     }
 
-    override fun onSessionStarted(request: HandshakeRequest) {
-        runOnUiThread { enterCastingUi(request) }
+    override fun onSessionStarted(sessionId: Long, request: HandshakeRequest) {
+        // Configure decoder dimensions synchronously BEFORE video packets arrive on the IO thread
+        if (request.videoEnabled) {
+            videoDecoder.resetSession()
+            videoDecoder.configureFormat(request.videoWidth, request.videoHeight)
+        }
+        runOnUiThread { enterCastingUi(sessionId, request) }
     }
 
     override fun onVideoFormatChanged(width: Int, height: Int, rotation: Int) {
@@ -570,9 +589,9 @@ class MainActivity : AppCompatActivity(), ReceiverServer.Listener, SurfaceHolder
         audioPlayer.writePcm(pcmBytes)
     }
 
-    override fun onSessionEnded(reason: String) {
+    override fun onSessionEnded(sessionId: Long, reason: String) {
         runOnUiThread {
-            if (isCasting) {
+            if (isCasting && sessionId == activeSessionId) {
                 exitCastingUi()
             }
         }

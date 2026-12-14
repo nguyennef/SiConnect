@@ -95,6 +95,7 @@ class ScreenCastService : Service(), CastTransport.Callback, ScreenVideoEncoder.
                     return START_NOT_STICKY
                 }
 
+                cleanupAllResources()
                 stopping.set(false)
                 config = parsedConfig
 

@@ -47,9 +47,9 @@ class InternalAudioCapturer(
             return
         }
 
-        // 10ms chunk size for minimal audio streaming latency
-        val chunkBytes = (sampleRate / 100) * channelCount * 2
-        val recordBufferBytes = maxOf(minBuf, chunkBytes * 4)
+        // 20ms chunk size balances ultra-low latency with smooth Wi-Fi TCP pacing
+        val chunkBytes = (sampleRate / 50) * channelCount * 2
+        val recordBufferBytes = maxOf(minBuf * 2, chunkBytes * 4)
 
         try {
             val captureConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
@@ -83,7 +83,7 @@ class InternalAudioCapturer(
             captureThread = Thread({
                 val buffer = ByteArray(chunkBytes)
                 while (running.get()) {
-                    val read = recorder.read(buffer, 0, buffer.size)
+                    val read = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                     if (read > 0) {
                         onAudioChunk(buffer.copyOf(read), NetworkUtils.nowMicros())
                     } else if (read < 0) {

@@ -35,7 +35,7 @@
     <string name="tab_cast">Trình chiếu</string>
     <string name="tab_remote">Remote TV</string>
     <string name="remote_mode_wifi">Wi-Fi (Android TV)</string>
-    <string name="remote_mode_bt">Bluetooth (Chuột + Phím)</string>
+    <string name="remote_mode_bt">Bluetooth (Chuột)</string>
     <string name="hint_tv_ip">IP TV Box (vd: 192.168.1.10)</string>
     <string name="btn_discover_tv">Tìm TV</string>
     <string name="btn_pair_tv">Ghép đôi TV</string>

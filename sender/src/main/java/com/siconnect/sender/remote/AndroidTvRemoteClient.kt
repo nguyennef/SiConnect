@@ -1,5 +1,6 @@
 package com.siconnect.sender.remote
 
+import android.content.Context
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -21,8 +22,10 @@ import javax.net.ssl.SSLSocket
  * - TLS Remote Control session on TCP port 6466 (D-Pad, Home, Back, Volume, Power, Media, Text/IME)
  */
 class AndroidTvRemoteClient(
+    context: Context,
     private val listener: Listener
 ) {
+    private val appContext = context.applicationContext
     interface Listener {
         fun onStatusChanged(connected: Boolean, message: String)
         fun onPairingCodeRequested(tvHost: String)
@@ -65,7 +68,7 @@ class AndroidTvRemoteClient(
             listener.onStatusChanged(false, "Đang gửi yêu cầu ghép đôi tới $cleanHost...")
 
             try {
-                val sslContext = AndroidTvCertManager.createSslContext()
+                val sslContext = AndroidTvCertManager.createSslContext(appContext)
                 val sock = (sslContext.socketFactory.createSocket() as SSLSocket).apply {
                     connect(InetSocketAddress(cleanHost, PAIRING_PORT), CONNECT_TIMEOUT_MS)
                     soTimeout = PAIRING_READ_TIMEOUT_MS
@@ -166,7 +169,7 @@ class AndroidTvRemoteClient(
             }
 
             try {
-                val clientCert = AndroidTvCertManager.ensureCertificate()
+                val clientCert = AndroidTvCertManager.ensureCertificate(appContext)
                 val (clientMod, clientExp) = AndroidTvCertManager.extractRsaUnsignedBytes(clientCert)
 
                 val peerCert = sock.session.peerCertificates.firstOrNull() as? X509Certificate

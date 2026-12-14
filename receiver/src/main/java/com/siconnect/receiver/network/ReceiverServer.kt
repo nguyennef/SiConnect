@@ -35,6 +35,7 @@ import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Dual-transport receiver server:
@@ -49,17 +50,18 @@ class ReceiverServer(
         fun onServerListening(port: Int)
         fun onServerError(message: String)
         fun onRelayStateChanged(connected: Boolean, statusText: String)
-        fun onSessionStarted(request: HandshakeRequest)
+        fun onSessionStarted(sessionId: Long, request: HandshakeRequest)
         fun onVideoFormatChanged(width: Int, height: Int, rotation: Int)
         fun onVideoConfig(csdBytes: ByteArray, timestampUs: Long)
         fun onVideoFrame(frameBytes: ByteArray, timestampUs: Long)
         fun onAudioFrame(pcmBytes: ByteArray, timestampUs: Long)
-        fun onSessionEnded(reason: String)
+        fun onSessionEnded(sessionId: Long, reason: String)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)
     private val sessionLock = Any()
+    private val sessionIdGen = AtomicLong(0L)
 
     @Volatile
     private var currentPin: String = ""
@@ -84,6 +86,7 @@ class ReceiverServer(
     private var relayReconnectJob: Job? = null
 
     private interface ActiveSession {
+        val id: Long
         val remoteControlEnabled: Boolean
         fun sendPacket(type: Byte, payload: ByteArray)
         fun close(reason: String)
@@ -152,6 +155,20 @@ class ReceiverServer(
                 session.sendPacket(PacketType.TOUCH_EVENT, event.toBytes())
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to send touch event: ${e.message}")
+            }
+        }
+    }
+
+    fun requestKeyFrame() {
+        val session = synchronized(sessionLock) { activeSession } ?: return
+        scope.launch {
+            try {
+                session.sendPacket(
+                    PacketType.CONTROL,
+                    ControlMessage(action = ControlMessage.ACTION_REQUEST_KEYFRAME).toBytes()
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to request keyframe: ${e.message}")
             }
         }
     }
@@ -229,9 +246,10 @@ class ReceiverServer(
                 ).toBytes()
             )
 
-            session = TcpSession(socket, writer, request.remoteControlEnabled)
+            val newSessionId = sessionIdGen.incrementAndGet()
+            session = TcpSession(newSessionId, socket, writer, request.remoteControlEnabled)
             replaceActiveSession(session)
-            listener.onSessionStarted(request)
+            listener.onSessionStarted(newSessionId, request)
 
             val heartbeatJob = scope.launch {
                 while (isActive && !socket.isClosed) {
@@ -304,10 +322,11 @@ class ReceiverServer(
                             val respPacket = Packet(PacketType.HANDSHAKE, NetworkUtils.nowMicros(), resp.toBytes())
                             webSocket.send(respPacket.toFramedBytes().toByteString())
                             if (accepted) {
-                                val newSession = WebSocketSession(webSocket, req.remoteControlEnabled)
+                                val newSessionId = sessionIdGen.incrementAndGet()
+                                val newSession = WebSocketSession(newSessionId, webSocket, req.remoteControlEnabled)
                                 relaySession = newSession
                                 replaceActiveSession(newSession)
-                                listener.onSessionStarted(req)
+                                listener.onSessionStarted(newSessionId, req)
                             }
                             return
                         }
@@ -399,11 +418,12 @@ class ReceiverServer(
             }
         }
         if (cleared) {
-            listener.onSessionEnded(reason)
+            listener.onSessionEnded(session.id, reason)
         }
     }
 
     private inner class TcpSession(
+        override val id: Long,
         private val socket: Socket,
         private val writer: PacketWriter,
         override val remoteControlEnabled: Boolean
@@ -419,6 +439,7 @@ class ReceiverServer(
     }
 
     private inner class WebSocketSession(
+        override val id: Long,
         private val webSocket: WebSocket,
         override val remoteControlEnabled: Boolean
     ) : ActiveSession {

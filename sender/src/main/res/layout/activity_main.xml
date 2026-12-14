@@ -659,8 +659,12 @@
                         android:layout_width="0dp"
                         android:layout_height="46dp"
                         android:layout_weight="1"
-                        android:text="⏻"
-                        android:textSize="16sp"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:text="Nguồn"
+                        android:textAllCaps="false"
+                        android:textSize="12sp"
                         app:cornerRadius="12dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -670,7 +674,10 @@
                         android:layout_height="46dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
-                        android:text="Tắt tiếng"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:text="Mute"
                         android:textAllCaps="false"
                         android:textSize="12sp"
                         app:cornerRadius="12dp" />
@@ -682,9 +689,12 @@
                         android:layout_height="46dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
                         android:text="Vol -"
                         android:textAllCaps="false"
-                        android:textSize="13sp"
+                        android:textSize="12sp"
                         app:cornerRadius="12dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -694,9 +704,12 @@
                         android:layout_height="46dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
                         android:text="Vol +"
                         android:textAllCaps="false"
-                        android:textSize="13sp"
+                        android:textSize="12sp"
                         app:cornerRadius="12dp" />
                 </LinearLayout>
 
@@ -773,9 +786,12 @@
                         android:layout_width="0dp"
                         android:layout_height="48dp"
                         android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
                         android:text="Back"
                         android:textAllCaps="false"
-                        android:textSize="13sp"
+                        android:textSize="12sp"
                         app:cornerRadius="12dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -785,9 +801,12 @@
                         android:layout_height="48dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
                         android:text="Home"
                         android:textAllCaps="false"
-                        android:textSize="13sp"
+                        android:textSize="12sp"
                         app:cornerRadius="12dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -797,8 +816,12 @@
                         android:layout_height="48dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
-                        android:text="⏯"
-                        android:textSize="16sp"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:text="Play"
+                        android:textAllCaps="false"
+                        android:textSize="12sp"
                         app:cornerRadius="12dp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -808,9 +831,12 @@
                         android:layout_height="48dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
+                        android:maxLines="1"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
                         android:text="Menu"
                         android:textAllCaps="false"
-                        android:textSize="13sp"
+                        android:textSize="12sp"
                         app:cornerRadius="12dp" />
                 </LinearLayout>
             </LinearLayout>

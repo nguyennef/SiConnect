@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Output frames are released immediately with render=true to eliminate buffering latency.
  */
 class VideoDecoder(
-    private val onVideoSizeChanged: (width: Int, height: Int) -> Unit
+    private val onVideoSizeChanged: (width: Int, height: Int) -> Unit,
+    private val onRequestKeyFrame: () -> Unit = {}
 ) {
     private val lock = Any()
     private val running = AtomicBoolean(false)
@@ -29,11 +30,23 @@ class VideoDecoder(
     private var pendingConfigData: ByteArray? = null
 
     fun attachSurface(surface: Surface) {
+        var shouldRequestKeyFrame = false
         synchronized(lock) {
+            val changed = activeSurface !== surface
             activeSurface = surface
             if (mediaCodec == null && pendingConfigData != null) {
                 startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
+                shouldRequestKeyFrame = true
+            } else if (changed && mediaCodec != null) {
+                // Surface was recreated while codec was active -> restart decoder on the new Surface
+                startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
+                shouldRequestKeyFrame = true
+            } else if (mediaCodec == null) {
+                shouldRequestKeyFrame = true
             }
+        }
+        if (shouldRequestKeyFrame) {
+            onRequestKeyFrame()
         }
     }
 
@@ -49,6 +62,7 @@ class VideoDecoder(
      */
     fun configureFormat(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
+        var restarted = false
         synchronized(lock) {
             val sizeChanged = configuredWidth != width || configuredHeight != height
             configuredWidth = width
@@ -57,7 +71,11 @@ class VideoDecoder(
             if (sizeChanged && mediaCodec != null) {
                 stopCodecLocked()
                 pendingConfigData = null
+                restarted = true
             }
+        }
+        if (restarted) {
+            onRequestKeyFrame()
         }
     }
 
@@ -88,6 +106,17 @@ class VideoDecoder(
                 startCodecLocked(configuredWidth, configuredHeight, pendingConfigData)
             }
             queueInputBufferLocked(frameBytes, timestampUs, 0)
+        }
+    }
+
+    /**
+     * Stops the current MediaCodec session without detaching the SurfaceView's Surface,
+     * so subsequent reconnections render immediately without waiting for surfaceCreated().
+     */
+    fun resetSession() {
+        synchronized(lock) {
+            pendingConfigData = null
+            stopCodecLocked()
         }
     }
 
