@@ -14,8 +14,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
+import android.view.MotionEvent
 import android.view.View
-import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -572,8 +572,11 @@ class MainActivity : AppCompatActivity() {
             binding.castSection.visibility = if (showRemote) View.GONE else View.VISIBLE
             binding.remoteSection.visibility = if (showRemote) View.VISIBLE else View.GONE
 
-            if (showRemote && binding.etRemoteTvIp.text.isNullOrBlank() && resolvedHostIp.isNotBlank()) {
-                binding.etRemoteTvIp.setText(resolvedHostIp)
+            if (showRemote) {
+                if (binding.etRemoteTvIp.text.isNullOrBlank() && resolvedHostIp.isNotBlank()) {
+                    binding.etRemoteTvIp.setText(resolvedHostIp)
+                }
+                binding.remoteStage.post { applySavedRemotePosition(animate = false) }
             }
         }
     }
@@ -768,18 +771,107 @@ class MainActivity : AppCompatActivity() {
         binding.btnKeyMute.setOnClickListener { sendRemoteNavKey(RemoteAction.MUTE) }
         binding.btnKeyVolUp.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_UP) }
         binding.btnKeyVolDown.setOnClickListener { sendRemoteNavKey(RemoteAction.VOL_DOWN) }
-        binding.btnKeyBackspace.setOnClickListener { sendRemoteNavKey(RemoteAction.BACKSPACE) }
+        binding.btnOpenKeyboard.setOnClickListener { showRemoteKeyboardDialog() }
 
-        // --- Keyboard Text Input ---
-        binding.btnSendRemoteText.setOnClickListener { sendPendingRemoteText() }
-        binding.etRemoteText.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEND) {
-                sendPendingRemoteText()
-                true
-            } else {
-                false
+        setupDraggableRemoteCapsule()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupDraggableRemoteCapsule() {
+        var dragStartRawX = 0f
+        var startTranslationX = 0f
+
+        binding.remoteDragHandle.setOnTouchListener { v, event ->
+            val maxSlide = (binding.remoteStage.width - binding.remoteBody.width).coerceAtLeast(0).toFloat()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    dragStartRawX = event.rawX
+                    startTranslationX = binding.remoteBody.translationX
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val delta = event.rawX - dragStartRawX
+                    val targetX = (startTranslationX + delta).coerceIn(0f, maxSlide)
+                    binding.remoteBody.translationX = targetX
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (maxSlide > 0f) {
+                        val ratio = binding.remoteBody.translationX / maxSlide
+                        val snappedRatio = when {
+                            ratio < 0.25f -> 0f // Dock Left (left-handed thumb)
+                            ratio > 0.75f -> 1f // Dock Right (right-handed thumb)
+                            else -> ratio // Keep exact comfortable thumb offset
+                        }
+                        binding.remoteBody.animate()
+                            .translationX(snappedRatio * maxSlide)
+                            .setDuration(140)
+                            .start()
+                        saveRemotePositionRatio(snappedRatio)
+                    }
+                    true
+                }
+                else -> false
             }
         }
+
+        binding.btnDockLeft.setOnClickListener {
+            val current = getSavedRemotePositionRatio()
+            val target = if (current > 0.6f) 0.5f else 0f
+            saveRemotePositionRatio(target)
+            applySavedRemotePosition(animate = true)
+        }
+
+        binding.btnDockRight.setOnClickListener {
+            val current = getSavedRemotePositionRatio()
+            val target = if (current < 0.4f) 0.5f else 1f
+            saveRemotePositionRatio(target)
+            applySavedRemotePosition(animate = true)
+        }
+    }
+
+    private fun applySavedRemotePosition(animate: Boolean) {
+        val maxSlide = (binding.remoteStage.width - binding.remoteBody.width).coerceAtLeast(0).toFloat()
+        val ratio = getSavedRemotePositionRatio().coerceIn(0f, 1f)
+        val targetX = ratio * maxSlide
+        if (animate) {
+            binding.remoteBody.animate().translationX(targetX).setDuration(160).start()
+        } else {
+            binding.remoteBody.translationX = targetX
+        }
+    }
+
+    private fun saveRemotePositionRatio(ratio: Float) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_REMOTE_POS_RATIO, ratio.coerceIn(0f, 1f))
+            .apply()
+    }
+
+    private fun getSavedRemotePositionRatio(): Float {
+        // Default to Right edge (1.0f) for instant right-handed thumb ergonomics
+        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getFloat(KEY_REMOTE_POS_RATIO, 1f)
+    }
+
+    private fun showRemoteKeyboardDialog() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.hint_remote_text)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Gõ chữ gửi lên TV")
+            .setView(input)
+            .setPositiveButton("Gửi") { _, _ ->
+                sendTextToTv(input.text?.toString().orEmpty())
+            }
+            .setNeutralButton("⌫ Xóa 1 ký tự") { _, _ ->
+                sendRemoteNavKey(RemoteAction.BACKSPACE)
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
     }
 
     private fun sendRemoteNavKey(action: RemoteAction) {
@@ -832,8 +924,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendPendingRemoteText() {
-        val text = binding.etRemoteText.text?.toString().orEmpty()
+    private fun sendTextToTv(text: String) {
         if (text.isEmpty()) return
 
         if (useBluetoothRemote) {
@@ -844,7 +935,6 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 ctrl.sendAsciiText(text)
-                binding.etRemoteText.setText("")
             }
         } else {
             if (!atvRemoteClient.isConnected()) {
@@ -852,7 +942,6 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             atvRemoteClient.sendText(text)
-            binding.etRemoteText.setText("")
         }
     }
 
@@ -1075,5 +1164,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS_NAME = "siconnect_prefs"
         private const val KEY_LAST_TV_IP = "last_remote_tv_ip"
+        private const val KEY_REMOTE_POS_RATIO = "remote_capsule_pos_ratio"
     }
 }

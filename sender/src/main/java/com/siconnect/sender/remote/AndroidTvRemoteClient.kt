@@ -2,12 +2,15 @@ package com.siconnect.sender.remote
 
 import android.content.Context
 import android.os.Build
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
@@ -15,6 +18,7 @@ import java.io.PushbackInputStream
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicBoolean
@@ -244,7 +248,8 @@ class AndroidTvRemoteClient(
 
     /**
      * Legacy Polo v1 pairing over port 6467:
-     * 4-byte Big-Endian length prefix, OuterMessage { protocol_version=1, status=200, type=3, payload=4 }.
+     * Uses 4-byte Big-Endian length prefix with UTF-8 JSON payloads (`com.google.polo.wire.json`):
+     * {"protocol_version":1,"type":10|11|20|30|31|40|41,"status":200,"payload":{...}}
      */
     private fun tryStartPairingV1(host: String): PairStartResult {
         try {
@@ -259,73 +264,84 @@ class AndroidTvRemoteClient(
             val input = sock.inputStream
             val output = sock.outputStream
 
-            fun sendV1(msgType: Int, innerPayload: ByteArray) {
-                val outer = MiniProtobuf.Writer().apply {
-                    writeIntField(1, 1) // protocol_version = 1
-                    writeIntField(2, STATUS_OK)
-                    writeIntField(3, msgType)
-                    writeBytesField(4, innerPayload)
-                }.toByteArray()
-                MiniProtobuf.writeInt32Delimited(output, outer)
+            fun sendJsonV1(msgType: Int, payload: JSONObject) {
+                val obj = JSONObject().apply {
+                    put("protocol_version", 1)
+                    put("type", msgType)
+                    put("status", STATUS_OK)
+                    put("payload", payload)
+                }
+                val bytes = obj.toString().toByteArray(StandardCharsets.UTF_8)
+                MiniProtobuf.writeInt32Delimited(output, bytes)
             }
 
-            // 1. PairingRequest (type = 10)
-            val reqInner = MiniProtobuf.Writer().apply {
-                writeStringField(1, "androidtvremote")
-                writeStringField(2, "SiConnect")
-            }.toByteArray()
-            sendV1(10, reqInner)
+            // 1. PAIRING_REQUEST (type = 10)
+            sendJsonV1(
+                10,
+                JSONObject().apply {
+                    put("service_name", "androidtvremote")
+                    put("client_name", "SiConnect")
+                }
+            )
 
             var negotiatedLen = 4
-            var lastStep = "PairingRequest(v1)"
+            var lastStep = "PairingRequest(v1-JSON)"
             while (true) {
                 val raw = MiniProtobuf.readInt32Delimited(input)
                     ?: return PairStartResult.Error("TV đã đóng kết nối ở bước $lastStep")
-                val fields = MiniProtobuf.parseFields(raw)
-                val status = fields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
-                val msgType = fields.firstOrNull { it.number == 3 }?.asInt() ?: -1
-                val payload = fields.firstOrNull { it.number == 4 }?.bytes ?: ByteArray(0)
+                val text = String(raw, StandardCharsets.UTF_8).trim()
+                val json = JSONObject(text)
+                val status = json.optInt("status", STATUS_ERROR)
+                val msgType = json.optInt("type", -1)
+                val payload = json.optJSONObject("payload")
 
                 if (status != STATUS_OK) {
                     return PairStartResult.Error(
-                        "TV từ chối ghép đôi v1 ở bước $lastStep (mã $status). Hãy dùng tab Bluetooth (Chuột) ngay bên cạnh."
+                        "TV từ chối ghép đôi v1 ở bước $lastStep (mã $status). Hãy dùng tab Bluetooth (Chuột)."
                     )
                 }
 
                 when (msgType) {
                     11 -> { // PAIRING_REQUEST_ACK -> send OPTIONS (20)
-                        lastStep = "Options(v1)"
-                        val optInner = MiniProtobuf.Writer().apply {
-                            writeMessageField(1) {
-                                writeIntField(1, ENCODING_HEXADECIMAL)
-                                writeIntField(2, 4)
-                            }
-                            writeIntField(3, ROLE_INPUT)
-                        }.toByteArray()
-                        sendV1(20, optInner)
+                        lastStep = "Options(v1-JSON)"
+                        val enc = JSONObject().apply {
+                            put("type", ENCODING_HEXADECIMAL)
+                            put("symbol_length", 4)
+                        }
+                        val optPayload = JSONObject().apply {
+                            put("preferred_role", ROLE_INPUT)
+                            put("input_encodings", JSONArray().put(enc))
+                            put("output_encodings", JSONArray().put(enc))
+                        }
+                        sendJsonV1(20, optPayload)
                     }
                     20 -> { // OPTIONS -> send CONFIGURATION (30)
-                        lastStep = "Configuration(v1)"
+                        lastStep = "Configuration(v1-JSON)"
                         var encType = ENCODING_HEXADECIMAL
                         var symLen = 4
-                        if (payload.isNotEmpty()) {
-                            val optSub = MiniProtobuf.parseFields(payload)
-                            val outEnc = optSub.firstOrNull { it.number == 2 } ?: optSub.firstOrNull { it.number == 1 }
-                            if (outEnc != null) {
-                                val encSub = MiniProtobuf.parseFields(outEnc.bytes)
-                                encSub.firstOrNull { it.number == 1 }?.asInt()?.let { if (it > 0) encType = it }
-                                encSub.firstOrNull { it.number == 2 }?.asInt()?.let { if (it in 4..8) symLen = it }
+                        val outEncs = payload?.optJSONArray("output_encodings")
+                            ?: payload?.optJSONArray("input_encodings")
+                        if (outEncs != null && outEncs.length() > 0) {
+                            val first = outEncs.optJSONObject(0)
+                            if (first != null) {
+                                val t = first.optInt("type", ENCODING_HEXADECIMAL)
+                                val s = first.optInt("symbol_length", 4)
+                                if (t > 0) encType = t
+                                if (s in 4..8) symLen = s
                             }
                         }
                         negotiatedLen = symLen
-                        val cfgInner = MiniProtobuf.Writer().apply {
-                            writeMessageField(1) {
-                                writeIntField(1, encType)
-                                writeIntField(2, symLen)
-                            }
-                            writeIntField(2, ROLE_INPUT)
-                        }.toByteArray()
-                        sendV1(30, cfgInner)
+                        val cfgPayload = JSONObject().apply {
+                            put(
+                                "encoding",
+                                JSONObject().apply {
+                                    put("type", encType)
+                                    put("symbol_length", symLen)
+                                }
+                            )
+                            put("client_role", ROLE_INPUT)
+                        }
+                        sendJsonV1(30, cfgPayload)
                     }
                     31 -> { // CONFIGURATION_ACK -> TV is now showing the 4-char hex PIN!
                         return PairStartResult.Ready(negotiatedLen)
@@ -333,7 +349,7 @@ class AndroidTvRemoteClient(
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "v1 pairing exception", e)
+            Log.w(TAG, "v1 JSON pairing exception", e)
             return PairStartResult.Error("Ghép đôi Wi-Fi v1 thất bại ($host:6467): ${e.message}. Hãy dùng tab Bluetooth (Chuột)!")
         }
     }
@@ -382,24 +398,25 @@ class AndroidTvRemoteClient(
                 }
 
                 if (pairingProtocolVersion == 1) {
-                    val secretInner = MiniProtobuf.Writer().apply {
-                        writeBytesField(1, sha256)
-                    }.toByteArray()
-                    val outer = MiniProtobuf.Writer().apply {
-                        writeIntField(1, 1)
-                        writeIntField(2, STATUS_OK)
-                        writeIntField(3, 40) // SECRET
-                        writeBytesField(4, secretInner)
-                    }.toByteArray()
-                    MiniProtobuf.writeInt32Delimited(sock.outputStream, outer)
+                    val secretB64 = Base64.encodeToString(sha256, Base64.NO_WRAP)
+                    val secretJson = JSONObject().apply {
+                        put("protocol_version", 1)
+                        put("type", 40) // SECRET
+                        put("status", STATUS_OK)
+                        put("payload", JSONObject().apply { put("secret", secretB64) })
+                    }
+                    MiniProtobuf.writeInt32Delimited(
+                        sock.outputStream,
+                        secretJson.toString().toByteArray(StandardCharsets.UTF_8)
+                    )
 
                     val ackRaw = MiniProtobuf.readInt32Delimited(sock.inputStream)
                         ?: throw IOException("TV đã đóng kết nối khi xác nhận mã v1")
-                    val ackFields = MiniProtobuf.parseFields(ackRaw)
-                    val status = ackFields.firstOrNull { it.number == 2 }?.asInt() ?: STATUS_ERROR
-                    val type = ackFields.firstOrNull { it.number == 3 }?.asInt() ?: -1
+                    val ackJson = JSONObject(String(ackRaw, StandardCharsets.UTF_8).trim())
+                    val status = ackJson.optInt("status", STATUS_ERROR)
+                    val type = ackJson.optInt("type", -1)
                     if (status != STATUS_OK || type != 41) {
-                        throw IOException("Ghép đôi v1 thất bại (mã $status)")
+                        throw IOException("Ghép đôi v1 thất bại (mã $status, type=$type)")
                     }
                 } else {
                     val secretMsg = MiniProtobuf.Writer().apply {
