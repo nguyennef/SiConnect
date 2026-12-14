@@ -60,8 +60,11 @@ jobs:
           gradle :sender:assembleRelease :receiver:assembleRelease --no-daemon --stacktrace 2>&1 | tee gradle-build.log || {
             echo "### Gradle Build Error" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 80 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
+            tail -n 100 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -E "^(e: |FAILURE:|\\* What went wrong:|> |ERROR:)" gradle-build.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
             exit 1
           }
 

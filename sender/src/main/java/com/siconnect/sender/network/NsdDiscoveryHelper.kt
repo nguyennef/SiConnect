@@ -96,9 +96,10 @@ class NsdDiscoveryHelper(context: Context) {
                         }
 
                         override fun onServiceResolved(resolved: NsdServiceInfo) {
+                            val serviceName = resolved.serviceName.orEmpty()
                             val attrPin = resolved.attributes[SiConnectConfig.NSD_ATTR_PIN]
                                 ?.let { String(it, StandardCharsets.UTF_8).trim() }
-                            val namePin = resolved.serviceName
+                            val namePin = serviceName
                                 .removePrefix(SiConnectConfig.NSD_SERVICE_NAME_PREFIX)
                                 .take(6)
                             val matchedPin = when {
@@ -120,7 +121,7 @@ class NsdDiscoveryHelper(context: Context) {
                                         hostIp = ipv4,
                                         port = port,
                                         pin = matchedPin,
-                                        serviceName = resolved.serviceName
+                                        serviceName = serviceName
                                     )
                                 )
                                 return
@@ -157,13 +158,13 @@ class NsdDiscoveryHelper(context: Context) {
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (finished.get()) return
-                    val normalizedType = serviceInfo.serviceType.trimEnd('.')
+                    val normalizedType = serviceInfo.serviceType.orEmpty().trimEnd('.')
                     if (!normalizedType.equals(SiConnectConfig.NSD_SERVICE_TYPE_RAW, ignoreCase = true)) {
                         return
                     }
                     synchronized(resolveLock) {
                         // Prioritize services whose name already contains the target PIN
-                        if (serviceInfo.serviceName.contains(targetPin)) {
+                        if (serviceInfo.serviceName.orEmpty().contains(targetPin)) {
                             pendingQueue.addFirst(serviceInfo)
                         } else {
                             pendingQueue.addLast(serviceInfo)

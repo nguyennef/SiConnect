@@ -67,7 +67,7 @@ class QrScannerActivity : AppCompatActivity() {
             try {
                 val cameraProvider = cameraProviderFuture.get()
                 val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = binding.previewView.surfaceProvider
+                    it.setSurfaceProvider(binding.previewView.surfaceProvider)
                 }
 
                 val analyzer = ImageAnalysis.Builder()
