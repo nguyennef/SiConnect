@@ -1,16 +1,16 @@
 package com.siconnect.sender.ui
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.text.InputType
 import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
-import android.view.SurfaceHolder
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
@@ -28,21 +28,20 @@ import com.siconnect.sender.remote.VoiceCommandProcessor
 import com.siconnect.shared.ControlMessage
 import com.siconnect.shared.SharedVideoDecoder
 import com.siconnect.shared.TouchEventPayload
-import kotlin.math.hypot
+import java.util.Locale
 
 /**
  * Full-screen interactive live TV screen viewer on the phone.
- * Displays real-time low-latency H.264 video from the Android TV Box over LAN, maps finger taps/swipes
- * directly onto the TV UI, and provides a tactile D-pad + quick bar with automatic Bluetooth HID fallback.
+ * - Real-time low-latency H.264 stream over local Wi-Fi (60fps Baseline zero-B-frame)
+ * - Smooth 2-finger pinch-to-zoom (1x..4x) + pan via hardware TextureView
+ * - Direct 1-finger tap-to-click & swipe mapped accurately to TV coordinates
+ * - Physical-feel D-pad + quick controls with automatic Bluetooth HID fallback
  */
-class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
+class TvMirrorViewerActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     private lateinit var binding: ActivityTvMirrorViewerBinding
     private lateinit var videoDecoder: SharedVideoDecoder
-
-    private var downX = 0f
-    private var downY = 0f
-    private var downTimeMs = 0L
+    private var decoderSurface: Surface? = null
     private var hasRenderedFrame = false
 
     private val voiceLauncher = registerForActivityResult(
@@ -86,8 +85,8 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         )
 
-        binding.tvMirrorSurface.holder.addCallback(this)
-        setupTouchInput()
+        binding.tvMirrorSurface.surfaceTextureListener = this
+        setupZoomAndTouchInput()
         setupControls()
         refreshAccessibilityBanner()
 
@@ -108,9 +107,9 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         binding.mirrorLoadingOverlay.visibility = View.GONE
                         refreshAccessibilityBanner()
                         binding.tvMirrorStatus.text = if (SiConnectWifiRemoteClient.accessibilityEnabled) {
-                            "Đang xem TV • Chạm trực tiếp hoặc dùng D-Pad bên dưới"
+                            "Chạm để chọn • 2 ngón phóng to/thu nhỏ"
                         } else {
-                            "Đang xem TV • Hãy bật 'Bật Remote Wi-Fi' trên TV để chạm"
+                            "Đang xem TV • Bật 'Bật Remote Wi-Fi' trên TV để chạm"
                         }
                     }
                 }
@@ -142,6 +141,8 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (::videoDecoder.isInitialized) {
             videoDecoder.release()
         }
+        decoderSurface?.release()
+        decoderSurface = null
         super.onDestroy()
     }
 
@@ -150,11 +151,11 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding.bannerAccWarning.visibility = if (accEnabled) View.GONE else View.VISIBLE
     }
 
-    private fun showTouchRipple(surfaceX: Float, surfaceY: Float) {
+    private fun showTouchRipple(viewX: Float, viewY: Float) {
         val dot = binding.vTouchIndicator
         val halfDot = 21f * resources.displayMetrics.density
-        val targetX = binding.tvMirrorSurface.x + surfaceX - halfDot
-        val targetY = binding.tvMirrorSurface.y + surfaceY - halfDot
+        val targetX = binding.tvMirrorSurface.x + viewX - halfDot
+        val targetY = binding.tvMirrorSurface.y + viewY - halfDot
         dot.animate().cancel()
         dot.x = targetX
         dot.y = targetY
@@ -166,7 +167,7 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .scaleX(1.35f)
             .scaleY(1.35f)
             .alpha(0f)
-            .setDuration(260L)
+            .setDuration(240L)
             .withEndAction { dot.visibility = View.GONE }
             .start()
     }
@@ -180,10 +181,8 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
-        // Automatic fallback to Bluetooth HID if paired & connected while TV Accessibility is still OFF
         val sentViaBt = SiConnectWifiRemoteClient.bluetoothKeyFallback?.invoke(keyName) == true
         if (!sentViaBt) {
-            // Still send over Wi-Fi so TV can report status, and prompt user clearly
             SiConnectWifiRemoteClient.sendKey(keyName)
             Toast.makeText(
                 this,
@@ -193,63 +192,67 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun setupTouchInput() {
-        binding.tvMirrorSurface.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    downY = event.y
-                    downTimeMs = System.currentTimeMillis()
-                    true
+    private fun setupZoomAndTouchInput() {
+        binding.tvMirrorSurface.interactionListener = object : ZoomableTvTextureView.InteractionListener {
+            override fun onTapTv(normX: Float, normY: Float, viewX: Float, viewY: Float) {
+                binding.tvMirrorSurface.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                RemoteHaptics.vibrateClick(this@TvMirrorViewerActivity, strong = false)
+                showTouchRipple(viewX, viewY)
+
+                if (!SiConnectWifiRemoteClient.accessibilityEnabled) {
+                    Toast.makeText(
+                        this@TvMirrorViewerActivity,
+                        "Trên TV Box: mở SiConnect TV → bấm \"Bật Remote Wi-Fi\" (1 lần) để chạm điều khiển TV",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
-                MotionEvent.ACTION_UP -> {
-                    val startNorm = binding.tvMirrorSurface.toNormalizedCoordinates(downX, downY) ?: return@setOnTouchListener true
-                    val endNorm = binding.tvMirrorSurface.toNormalizedCoordinates(event.x, event.y) ?: return@setOnTouchListener true
-                    val distPx = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble())
-                    val duration = (System.currentTimeMillis() - downTimeMs).toInt().coerceIn(40, 1_200)
 
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    RemoteHaptics.vibrateClick(this, strong = false)
-                    showTouchRipple(event.x, event.y)
+                SiConnectWifiRemoteClient.sendTouch(
+                    TouchEventPayload(
+                        action = TouchEventPayload.ACTION_TAP,
+                        startX = normX,
+                        startY = normY,
+                        durationMs = 45
+                    )
+                )
+            }
 
-                    if (!SiConnectWifiRemoteClient.accessibilityEnabled) {
-                        Toast.makeText(
-                            this,
-                            "Trên TV Box: mở SiConnect TV → bấm \"Bật Remote Wi-Fi\" (1 lần) để chạm điều khiển TV",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+            override fun onSwipeTv(
+                startNx: Float,
+                startNy: Float,
+                endNx: Float,
+                endNy: Float,
+                durationMs: Int
+            ) {
+                RemoteHaptics.vibrateClick(this@TvMirrorViewerActivity, strong = false)
+                SiConnectWifiRemoteClient.sendTouch(
+                    TouchEventPayload(
+                        action = TouchEventPayload.ACTION_SWIPE,
+                        startX = startNx,
+                        startY = startNy,
+                        endX = endNx,
+                        endY = endNy,
+                        durationMs = durationMs
+                    )
+                )
+            }
 
-                    if (distPx < 24.0) {
-                        SiConnectWifiRemoteClient.sendTouch(
-                            TouchEventPayload(
-                                action = TouchEventPayload.ACTION_TAP,
-                                startX = endNorm.first,
-                                startY = endNorm.second,
-                                durationMs = 50
-                            )
-                        )
-                    } else {
-                        SiConnectWifiRemoteClient.sendTouch(
-                            TouchEventPayload(
-                                action = TouchEventPayload.ACTION_SWIPE,
-                                startX = startNorm.first,
-                                startY = startNorm.second,
-                                endX = endNorm.first,
-                                endY = endNorm.second,
-                                durationMs = duration.coerceIn(90, 900)
-                            )
-                        )
-                    }
-                    true
+            override fun onZoomChanged(zoomScale: Float) {
+                if (zoomScale > 1.05f) {
+                    binding.btnMirrorResetZoom.visibility = View.VISIBLE
+                    binding.btnMirrorResetZoom.text = String.format(Locale.US, "%.1fx ↺", zoomScale)
+                } else {
+                    binding.btnMirrorResetZoom.visibility = View.GONE
                 }
-                else -> true
             }
         }
     }
 
     private fun setupControls() {
+        binding.btnMirrorResetZoom.setOnClickListener {
+            binding.tvMirrorSurface.resetZoom()
+        }
+
         binding.bannerAccWarning.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("Cách bật chạm & điều khiển Wi-Fi (làm 1 lần)")
@@ -264,11 +267,11 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 .show()
         }
 
-        // Attach physical remote feel (micro-vibration + press animation) to every button
         val lightButtons = listOf(
             binding.btnMirrorLeft, binding.btnMirrorUp, binding.btnMirrorDown, binding.btnMirrorRight,
             binding.btnMirrorBack, binding.btnMirrorHome, binding.btnMirrorType,
-            binding.btnMirrorVolDown, binding.btnMirrorVolUp, binding.btnMirrorRotate, binding.btnMirrorClose
+            binding.btnMirrorVolDown, binding.btnMirrorVolUp, binding.btnMirrorRotate,
+            binding.btnMirrorClose, binding.btnMirrorResetZoom
         )
         lightButtons.forEach { RemoteHaptics.attachPhysicalButtonFeel(it, strong = false) }
         RemoteHaptics.attachPhysicalButtonFeel(binding.btnMirrorOk, strong = true)
@@ -368,15 +371,27 @@ class TvMirrorViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         Toast.makeText(this, "Đã gửi: \"$spoken\"", Toast.LENGTH_SHORT).show()
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        videoDecoder.attachSurface(holder.surface)
+    // --- TextureView.SurfaceTextureListener ---
+
+    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        decoderSurface?.release()
+        val surf = Surface(surfaceTexture)
+        decoderSurface = surf
+        videoDecoder.attachSurface(surf)
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        videoDecoder.attachSurface(holder.surface)
+    override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        // Transform automatically updates inside ZoomableTvTextureView.onSizeChanged
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
+    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
         videoDecoder.detachSurface()
+        decoderSurface?.release()
+        decoderSurface = null
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
+        // Rendered frame
     }
 }

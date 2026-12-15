@@ -513,8 +513,8 @@ class ReceiverServer(
         try {
             socket.soTimeout = 10_000
             try {
-                // Keep TCP send buffer tight (64KB) so live TV mirror never builds up seconds of stale video lag
-                socket.sendBufferSize = 64 * 1024
+                socket.sendBufferSize = 128 * 1024
+                socket.trafficClass = 0x10 // IPTOS_LOWDELAY
             } catch (_: Exception) {
             }
             listener.onTvRemoteConnected(deviceName)
@@ -585,7 +585,7 @@ class ReceiverServer(
     ) {
         private val open = AtomicBoolean(true)
         private val controlQueue = ArrayBlockingQueue<Packet>(64)
-        private val videoQueue = ArrayBlockingQueue<Packet>(2)
+        private val videoQueue = ArrayBlockingQueue<Packet>(16)
         private val queueSignal = Object()
         private var writerThread: Thread? = null
 
@@ -650,8 +650,10 @@ class ReceiverServer(
                     videoQueue.clear()
                     videoQueue.offer(pkt)
                 } else {
-                    videoQueue.poll()
+                    // Genuine network stall: flush stale frames and immediately request a fresh IDR keyframe
+                    videoQueue.clear()
                     videoQueue.offer(pkt)
+                    listener.onTvMirrorKeyFrameRequested()
                 }
             }
             wakeWriter()

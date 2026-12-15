@@ -120,6 +120,9 @@ class TvAccessibilityRemoteService : AccessibilityService() {
         }
         if (roots.isEmpty()) return false
 
+        val (screenW, screenH) = getRealScreenSize()
+        val maxNodeArea = (screenW * screenH * 0.70f).toLong().coerceAtLeast(1L)
+
         var bestNode: AccessibilityNodeInfo? = null
         var bestArea = Long.MAX_VALUE
         val rect = Rect()
@@ -131,7 +134,7 @@ class TvAccessibilityRemoteService : AccessibilityService() {
 
             if (node.isClickable || node.isFocusable) {
                 val area = rect.width().toLong() * rect.height().toLong()
-                if (area in 1 until bestArea) {
+                if (area in 1 until bestArea && area < maxNodeArea) {
                     bestArea = area
                     bestNode = node
                 }

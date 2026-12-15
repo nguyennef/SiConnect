@@ -145,13 +145,31 @@ class SharedVideoDecoder(
 
         try {
             val codec = MediaCodec.createDecoderByType(SiConnectConfig.VIDEO_MIME_TYPE)
-            val format = buildDecoderFormat(width, height, initialCsd, enableLowLatency = true)
             try {
-                codec.configure(format, surface, null, 0)
+                codec.configure(
+                    buildDecoderFormat(width, height, initialCsd, lowLatency = true, operatingRate = 120),
+                    surface,
+                    null,
+                    0
+                )
             } catch (e: Exception) {
-                Log.w(TAG, "Low-latency decoder config rejected, retrying standard format: ${e.message}")
-                val fallback = buildDecoderFormat(width, height, initialCsd, enableLowLatency = false)
-                codec.configure(fallback, surface, null, 0)
+                Log.w(TAG, "Decoder rejected operatingRate=120, retrying lowLatency-only: ${e.message}")
+                try {
+                    codec.configure(
+                        buildDecoderFormat(width, height, initialCsd, lowLatency = true, operatingRate = 0),
+                        surface,
+                        null,
+                        0
+                    )
+                } catch (e2: Exception) {
+                    Log.w(TAG, "Low-latency decoder config rejected, retrying standard format: ${e2.message}")
+                    codec.configure(
+                        buildDecoderFormat(width, height, initialCsd, lowLatency = false, operatingRate = 0),
+                        surface,
+                        null,
+                        0
+                    )
+                }
             }
             codec.start()
             mediaCodec = codec
@@ -180,15 +198,21 @@ class SharedVideoDecoder(
         width: Int,
         height: Int,
         initialCsd: ByteArray?,
-        enableLowLatency: Boolean
+        lowLatency: Boolean,
+        operatingRate: Int
     ): MediaFormat {
         return MediaFormat.createVideoFormat(SiConnectConfig.VIDEO_MIME_TYPE, width, height).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height, 512 * 1024))
             setInteger(MediaFormat.KEY_PRIORITY, 0)
-            if (enableLowLatency) {
-                setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            if (operatingRate > 0) {
+                setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
+            }
+            if (lowLatency) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setInteger(MediaFormat.KEY_LATENCY, 1)
                 }
             }
             if (initialCsd != null && initialCsd.isNotEmpty()) {
@@ -296,8 +320,8 @@ class SharedVideoDecoder(
 
     companion object {
         private const val TAG = "SharedVideoDecoder"
-        private const val MAX_INPUT_QUEUE = 8
-        private const val INPUT_TIMEOUT_US = 10_000L
-        private const val OUTPUT_TIMEOUT_US = 10_000L
+        private const val MAX_INPUT_QUEUE = 12
+        private const val INPUT_TIMEOUT_US = 4_000L
+        private const val OUTPUT_TIMEOUT_US = 4_000L
     }
 }

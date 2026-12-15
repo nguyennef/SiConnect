@@ -139,7 +139,7 @@ class TvScreenEncoder(
             mediaCodec = codec
             inputSurface = surface
             drainThread = Thread({ drainLoop(codec) }, "SiConnect-TvMirrorEnc").apply {
-                priority = Thread.NORM_PRIORITY + 1
+                priority = Thread.MAX_PRIORITY
                 start()
             }
             surface
@@ -155,16 +155,30 @@ class TvScreenEncoder(
         return MediaFormat.createVideoFormat(SiConnectConfig.VIDEO_MIME_TYPE, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, MIRROR_BITRATE_BPS)
-            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            setInteger(
+                MediaFormat.KEY_BITRATE_MODE,
+                if (lowLatency) {
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                } else {
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+                }
+            )
             setInteger(MediaFormat.KEY_FRAME_RATE, MIRROR_FPS)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 60_000)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             if (forceBaseline) {
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
                 setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
             }
             if (lowLatency) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, MIRROR_FPS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setInteger(MediaFormat.KEY_LATENCY, 1)
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
@@ -176,7 +190,7 @@ class TvScreenEncoder(
         val info = MediaCodec.BufferInfo()
         while (running.get() && mediaCodec === codec) {
             try {
-                val outIndex = codec.dequeueOutputBuffer(info, 20_000L)
+                val outIndex = codec.dequeueOutputBuffer(info, 5_000L)
                 if (outIndex >= 0) {
                     val buf = codec.getOutputBuffer(outIndex)
                     if (buf != null && info.size > 0) {
@@ -254,8 +268,8 @@ class TvScreenEncoder(
 
     companion object {
         private const val TAG = "TvScreenEncoder"
-        private const val MAX_MIRROR_DIM = 864
-        private const val MIRROR_FPS = 24
-        private const val MIRROR_BITRATE_BPS = 1_400_000
+        private const val MAX_MIRROR_DIM = 1024
+        private const val MIRROR_FPS = 60
+        private const val MIRROR_BITRATE_BPS = 2_500_000
     }
 }

@@ -33,6 +33,25 @@
             android:textStyle="bold" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMirrorResetZoom"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="1.0x"
+            android:textAllCaps="false"
+            android:textColor="@color/sender_accent"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            app:cornerRadius="10dp" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnMirrorRotate"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
@@ -91,7 +110,7 @@
         android:layout_weight="1"
         android:background="@android:color/black">
 
-        <com.siconnect.sender.ui.TvAspectSurfaceView
+        <com.siconnect.sender.ui.ZoomableTvTextureView
             android:id="@+id/tvMirrorSurface"
             android:layout_width="match_parent"
             android:layout_height="match_parent"

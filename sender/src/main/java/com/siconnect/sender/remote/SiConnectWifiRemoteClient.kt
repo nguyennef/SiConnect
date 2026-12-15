@@ -99,9 +99,12 @@ object SiConnectWifiRemoteClient {
             try {
                 sock = Socket().apply {
                     tcpNoDelay = true
-                    // Tight 64KB buffer prevents stale live TV mirror frames from piling up in kernel memory
-                    receiveBufferSize = 64 * 1024
+                    receiveBufferSize = 128 * 1024
                     sendBufferSize = 64 * 1024
+                    try {
+                        trafficClass = 0x10 // IPTOS_LOWDELAY
+                    } catch (_: Exception) {
+                    }
                     keepAlive = true
                     connect(InetSocketAddress(ip, port), 3_000)
                     soTimeout = 10_000
